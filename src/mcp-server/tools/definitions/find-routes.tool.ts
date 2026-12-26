@@ -1,21 +1,23 @@
 /**
  * @fileoverview transitland_find_routes — find routes near a point, within a bounding
- * box, by operator, by Onestop ID, or by mode. Returns scheduled (GTFS static) route
+ * box, by stop served, operator, Onestop ID, name or mode. Returns scheduled route
  * records: name, mode, brand color, operating agency.
  * @module mcp-server/tools/definitions/find-routes.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { bboxSchema, normalizeBbox } from '@/mcp-server/shared/bbox-schema.js';
+import { bboxSchema } from '@/mcp-server/shared/bbox-schema.js';
+import { discoveryParams } from '@/mcp-server/shared/discovery-params.js';
 import { enrichPage } from '@/mcp-server/shared/enrich-page.js';
-import { formatValue } from '@/mcp-server/shared/format-value.js';
+import { formatId, formatValue } from '@/mcp-server/shared/format-value.js';
+import { optionalTextSchema } from '@/mcp-server/shared/optional-text-schema.js';
 import { getTransitlandService } from '@/services/transitland/transitland-service.js';
 
 export const findRoutesTool = tool('transitland_find_routes', {
   title: 'transitland-mcp-server: find routes',
   description:
-    "Find routes near a point, within a bounding box, by operator, by Onestop ID, or by mode. Returns each route's Onestop ID, short and long name, mode (bus, rail, ferry, subway, tram, …), brand color, and the operating agency's Onestop ID. These are scheduled (GTFS static) route definitions, not live vehicle positions. Geocode place names to coordinates with openstreetmap_search_places before passing lat/lon. Provide at least one of: lat+lon, bbox, operator_onestop_id, onestop_id, or search.",
+    "Find scheduled routes by stop served, geography, operator, ID, name or mode. Returns each route's Onestop ID, short and long name, mode, brand color and operating agency. For live departures use transitland_get_departures. Provide lat+lon, bbox, operator_onestop_id, onestop_id, route_type, serves_stop_onestop_id or search. Use a boarding stop or platform ID for service at a stop. Parent stations can miss platform routes. For geographic queries, geocode place names with openstreetmap_search_places first.",
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     lat: z
@@ -41,18 +43,15 @@ export const findRoutesTool = tool('transitland_find_routes', {
         'Search radius in meters around lat/lon (max 50,000). Routes are matched when they pass within the radius.',
       ),
     bbox: bboxSchema,
-    operator_onestop_id: z
-      .string()
-      .optional()
-      .describe(
-        'Restrict to routes operated by this operator (Onestop ID, e.g. "o-9q9-bart"). Combine with search to find a specific line within an operator.',
-      ),
-    onestop_id: z
-      .string()
-      .optional()
-      .describe(
-        'Fetch one route directly by its Onestop ID (e.g. "r-9q9p-800") or internal integer ID.',
-      ),
+    operator_onestop_id: optionalTextSchema.describe(
+      'Restrict to routes operated by this operator (Onestop ID, e.g. "o-9q9-bart"). Combine with search to find a specific line within an operator.',
+    ),
+    onestop_id: optionalTextSchema.describe(
+      'Fetch one route directly by its Onestop ID (e.g. "r-9q9p-800") or internal integer ID.',
+    ),
+    serves_stop_onestop_id: optionalTextSchema.describe(
+      'Find routes serving this stop or platform Onestop ID from transitland_find_stops. A radius search also finds routes that pass nearby.',
+    ),
     route_type: z
       .number()
       .int()
@@ -60,12 +59,9 @@ export const findRoutesTool = tool('transitland_find_routes', {
       .describe(
         'GTFS route_type filter: 0=tram/streetcar, 1=subway/metro, 2=rail, 3=bus, 4=ferry, 5=cable tram, 6=aerial lift, 7=funicular, 11=trolleybus, 12=monorail. Omit for all modes.',
       ),
-    search: z
-      .string()
-      .optional()
-      .describe(
-        'Full-text search over route short and long names (e.g. "Red Line", "44"). Pair with operator_onestop_id or geography to disambiguate.',
-      ),
+    search: optionalTextSchema.describe(
+      'Full-text search over route short and long names (e.g. "Red Line", "44"). Pair with operator_onestop_id or geography to disambiguate.',
+    ),
     limit: z
       .number()
       .int()
@@ -155,9 +151,9 @@ export const findRoutesTool = tool('transitland_find_routes', {
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'No coordinates, bbox, operator, onestop_id, or search provided (server-enforced guard — the API accepts unfiltered requests but returns a global dump).',
+      when: 'No point, bbox, operator, route ID, mode, stop or search filter was supplied.',
       recovery:
-        'Provide at least one of: lat+lon, bbox, operator_onestop_id, onestop_id, or search. Geocode place names with openstreetmap_search_places first.',
+        'Supply lat+lon, bbox, operator_onestop_id, onestop_id, route_type, serves_stop_onestop_id or search. For geographic queries, geocode with openstreetmap_search_places first.',
     },
     {
       reason: 'incomplete_point',
@@ -176,45 +172,15 @@ export const findRoutesTool = tool('transitland_find_routes', {
   ],
 
   async handler(input, ctx) {
-    const limit = Math.min(input.limit, 100);
-    if ((input.lat === undefined) !== (input.lon === undefined)) {
-      throw ctx.fail('incomplete_point');
-    }
-    const hasPoint = input.lat !== undefined && input.lon !== undefined;
-    const bbox = normalizeBbox(input.bbox);
-    const hasFilter =
-      hasPoint ||
-      !!bbox ||
-      !!input.operator_onestop_id ||
-      !!input.onestop_id ||
-      !!input.search ||
-      input.route_type !== undefined;
-    if (!hasFilter) {
-      throw ctx.fail('no_filter');
-    }
-
-    const params: Record<string, string | number | boolean | undefined> = {
-      limit,
-      bbox,
-      operator_onestop_id: input.operator_onestop_id,
-      onestop_id: input.onestop_id,
-      route_type: input.route_type,
-      search: input.search,
-      after: input.after,
-    };
-    if (hasPoint) {
-      params.lat = input.lat;
-      params.lon = input.lon;
-      params.radius = input.radius;
-    }
-
+    const params = discoveryParams(input, ctx.fail);
     const page = await getTransitlandService().listRoutes(params, ctx);
     enrichPage(ctx, page, {
-      limit,
+      limit: params.limit,
       requestedLimit: input.limit,
       after: input.after,
-      firstPageNotice:
-        'No routes matched. If you passed a place name, geocode it to coordinates with openstreetmap_search_places first. Otherwise widen the radius or filter by operator_onestop_id.',
+      firstPageNotice: input.serves_stop_onestop_id
+        ? 'No routes matched. Try a boarding stop or platform Onestop ID from transitland_find_stops with location_type=0. A parent station can miss platform routes. Check other filters too.'
+        : 'No routes matched. If you passed a place name, geocode it to coordinates with openstreetmap_search_places first. Otherwise widen the radius or filter by operator_onestop_id.',
     });
     ctx.log.info('find_routes resolved', { count: page.items.length });
     return { routes: page.items };
@@ -228,16 +194,16 @@ export const findRoutesTool = tool('transitland_find_routes', {
     for (const route of result.routes) {
       lines.push(`**Route short name:** ${formatValue(route.shortName)}`);
       lines.push(`**Route name:** ${formatValue(route.longName)}`);
-      lines.push(`**Onestop ID:** ${formatValue(route.onestopId)}`);
+      lines.push(`**Onestop ID:** ${formatId(route.onestopId)}`);
       lines.push(
         `**Mode:** ${formatValue(route.mode)} (route_type ${route.routeType ?? 'unknown'})`,
       );
       lines.push(`**Color:** ${route.color ? `#${formatValue(route.color)}` : 'Not available'}`);
       lines.push(
-        `**Operator:** ${formatValue(route.operator.name)}${route.operator.onestopId === null ? '' : ` (${formatValue(route.operator.onestopId)})`}`,
+        `**Operator:** ${formatValue(route.operator.name)}${route.operator.onestopId === null ? '' : ` (${formatId(route.operator.onestopId)})`}`,
       );
       lines.push(`**Description:** ${formatValue(route.description)}`);
-      lines.push(`**Feed:** ${formatValue(route.feedOnestopId)}`);
+      lines.push(`**Feed:** ${formatId(route.feedOnestopId)}`);
       lines.push('');
     }
     return [{ type: 'text', text: lines.join('\n').trimEnd() }];

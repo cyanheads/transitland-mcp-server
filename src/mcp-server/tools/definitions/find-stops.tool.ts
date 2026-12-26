@@ -1,21 +1,23 @@
 /**
  * @fileoverview transitland_find_stops — find stops/stations near a point or within a
- * bounding box, by Onestop ID, or filtered to one operator's network. The locate-a-stop
+ * bounding box, by Onestop ID, location type or network. The locate-a-stop
  * step before departures.
  * @module mcp-server/tools/definitions/find-stops.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { bboxSchema, normalizeBbox } from '@/mcp-server/shared/bbox-schema.js';
+import { bboxSchema } from '@/mcp-server/shared/bbox-schema.js';
+import { discoveryParams } from '@/mcp-server/shared/discovery-params.js';
 import { enrichPage } from '@/mcp-server/shared/enrich-page.js';
-import { formatValue } from '@/mcp-server/shared/format-value.js';
+import { formatId, formatValue } from '@/mcp-server/shared/format-value.js';
+import { optionalTextSchema } from '@/mcp-server/shared/optional-text-schema.js';
 import { getTransitlandService } from '@/services/transitland/transitland-service.js';
 
 export const findStopsTool = tool('transitland_find_stops', {
   title: 'transitland-mcp-server: find stops',
   description:
-    "Find stops and stations by stop-name search, near a point or within a bounding box, by Onestop ID, or filtered to one operator's network. Returns each stop's Onestop ID, name, stop and platform codes, description, coordinates, type (platform vs. station vs. entrance), wheelchair accessibility, and timezone. The locate-a-stop step before departures — pass a returned stop or station Onestop ID to transitland_get_departures. For geographic queries, geocode place names to coordinates with openstreetmap_search_places first; stop-name search needs no geocoding. Provide at least one of: lat+lon, bbox, onestop_id, served_by_onestop_ids, or search.",
+    'Find stops and stations by name, location, Onestop ID, type or network. Returns stop IDs, names, stop and platform codes, descriptions, coordinates, types, wheelchair accessibility and timezones. Pass a stop or station Onestop ID to transitland_get_departures. Provide lat+lon, bbox, onestop_id, location_type, served_by_onestop_ids or search. For geographic queries, geocode place names with openstreetmap_search_places first. Stop-name search needs no geocoding.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     lat: z
@@ -41,24 +43,33 @@ export const findStopsTool = tool('transitland_find_stops', {
         'Search radius in meters around lat/lon (max 10,000). Keep small (≤500m) in dense areas — stations multiply quickly.',
       ),
     bbox: bboxSchema,
-    onestop_id: z
-      .string()
+    onestop_id: optionalTextSchema.describe(
+      'Fetch one stop directly by its Onestop ID (e.g. "s-9q8yyw3xjw-powell") or internal integer ID.',
+    ),
+    location_type: z
+      .number()
+      .int()
+      .min(0)
+      .max(4)
       .optional()
       .describe(
-        'Fetch one stop directly by its Onestop ID (e.g. "s-9q8yyw3xjw-powell") or internal integer ID.',
+        'GTFS location type. Use 0 for stops and platforms, 1 for stations, 2 for entrances and exits, 3 for generic nodes, or 4 for boarding areas.',
       ),
-    served_by_onestop_ids: z
-      .string()
-      .optional()
+    served_by_onestop_ids: optionalTextSchema
+      .transform(
+        (list) =>
+          list
+            ?.split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
+            .join(',') || undefined,
+      )
       .describe(
         'Restrict to stops served by these operators or routes — a comma-separated list of operator/route Onestop IDs (e.g. "o-9q9-bart"). Combine with geography to find an operator\'s stops in an area.',
       ),
-    search: z
-      .string()
-      .optional()
-      .describe(
-        'Full-text search over stop names (e.g. "Powell", "Union Station"). Pair with geography to disambiguate common names.',
-      ),
+    search: optionalTextSchema.describe(
+      'Full-text search over stop names (e.g. "Powell", "Union Station"). Pair with geography to disambiguate common names.',
+    ),
     limit: z
       .number()
       .int()
@@ -81,7 +92,7 @@ export const findStopsTool = tool('transitland_find_stops', {
             onestopId: z
               .string()
               .describe(
-                'Stable public Onestop ID (e.g. "s-9q8yyw3xjw-powell"). Pass to transitland_get_departures.',
+                'Public Onestop ID (e.g. "s-9q8yyw3xjw-powell"). Use with transitland_get_departures. For routes serving a stop or platform, pass its ID as serves_stop_onestop_id to transitland_find_routes.',
               ),
             name: z
               .string()
@@ -169,9 +180,9 @@ export const findStopsTool = tool('transitland_find_stops', {
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'No coordinates, bbox, onestop_id, served_by_onestop_ids, or search provided (server-enforced guard — the API accepts unfiltered requests but returns a global dump).',
+      when: 'No point, bbox, stop ID, location type, network or search filter was supplied.',
       recovery:
-        'Provide at least one of: lat+lon, bbox, onestop_id, served_by_onestop_ids, or search. For geographic queries, geocode place names with openstreetmap_search_places first.',
+        'Supply lat+lon, bbox, onestop_id, location_type, served_by_onestop_ids or search. For geographic queries, geocode place names with openstreetmap_search_places first.',
     },
     {
       reason: 'incomplete_point',
@@ -190,39 +201,14 @@ export const findStopsTool = tool('transitland_find_stops', {
   ],
 
   async handler(input, ctx) {
-    const limit = Math.min(input.limit, 100);
-    if ((input.lat === undefined) !== (input.lon === undefined)) {
-      throw ctx.fail('incomplete_point');
-    }
-    const hasPoint = input.lat !== undefined && input.lon !== undefined;
-    const bbox = normalizeBbox(input.bbox);
-    const hasFilter =
-      hasPoint || !!bbox || !!input.onestop_id || !!input.served_by_onestop_ids || !!input.search;
-    if (!hasFilter) {
-      throw ctx.fail('no_filter');
-    }
-
-    const params: Record<string, string | number | boolean | undefined> = {
-      limit,
-      bbox,
-      onestop_id: input.onestop_id,
-      served_by_onestop_ids: input.served_by_onestop_ids,
-      search: input.search,
-      after: input.after,
-    };
-    if (hasPoint) {
-      params.lat = input.lat;
-      params.lon = input.lon;
-      params.radius = input.radius;
-    }
-
+    const params = discoveryParams(input, ctx.fail);
     const page = await getTransitlandService().listStops(params, ctx);
     enrichPage(ctx, page, {
-      limit,
+      limit: params.limit,
       requestedLimit: input.limit,
       after: input.after,
       firstPageNotice:
-        'No stops matched. Broaden the stop-name search or add geography to disambiguate. For geographic queries, geocode place names with openstreetmap_search_places first, widen the radius, or check the served_by_onestop_ids list.',
+        'No stops matched. Broaden the stop-name search or check location_type and served_by_onestop_ids. For geographic queries, geocode place names with openstreetmap_search_places first or widen the radius.',
     });
     ctx.log.info('find_stops resolved', { count: page.items.length });
     return { stops: page.items };
@@ -235,21 +221,21 @@ export const findStopsTool = tool('transitland_find_stops', {
     const lines: string[] = [];
     for (const stop of result.stops) {
       lines.push(`**Stop:** ${formatValue(stop.name)}`);
-      lines.push(`**Onestop ID:** ${formatValue(stop.onestopId)}`);
+      lines.push(`**Onestop ID:** ${formatId(stop.onestopId)}`);
       lines.push(
         `**Location type:** ${formatValue(stop.locationTypeLabel)} (${stop.locationType})`,
       );
       lines.push(`**Coordinates:** ${stop.lat ?? 'unknown'}, ${stop.lon ?? 'unknown'}`);
       lines.push(`**Code:** ${formatValue(stop.code)}`);
-      lines.push(`**GTFS stop ID:** ${formatValue(stop.stopId)}`);
+      lines.push(`**GTFS stop ID:** ${formatId(stop.stopId)}`);
       lines.push(`**Platform code:** ${formatValue(stop.platformCode)}`);
       lines.push(`**Description:** ${formatValue(stop.description)}`);
       lines.push(`**Wheelchair:** ${stop.wheelchairBoarding}`);
       lines.push(`**Timezone:** ${formatValue(stop.timezone)}`);
-      lines.push(`**Parent station:** ${formatValue(stop.parentOnestopId)}`);
+      lines.push(`**Parent station:** ${formatId(stop.parentOnestopId)}`);
       const place = [stop.place.region, stop.place.country].filter(Boolean).join(', ');
       lines.push(`**Place:** ${formatValue(place || null)}`);
-      lines.push(`**Feed:** ${formatValue(stop.feedOnestopId)}`);
+      lines.push(`**Feed:** ${formatId(stop.feedOnestopId)}`);
       lines.push('');
     }
     return [{ type: 'text', text: lines.join('\n').trimEnd() }];

@@ -20,8 +20,9 @@ export const app = await createApp({
   tools: allToolDefinitions,
   resources: allResourceDefinitions,
   skills: 'skills',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   instructions:
-    'Use openstreetmap_search_places to geocode place names before passing lat/lon or bbox. Use Onestop IDs to connect operators, feeds, routes, and stops. transitland_find_feeds returns data URLs and license terms. transitland_get_departures returns stop or station departures and service alerts, with realtime=true for live predictions.',
+    'Use transitland_find_operators for a city, country, or region. For a point or bounding box, geocode place names with openstreetmap_search_places first. Use Onestop IDs to connect operators, feeds, routes, and stops. transitland_find_feeds returns data URLs and license terms. transitland_get_departures returns stop or station departures and service alerts, with realtime=true for live predictions.',
   // Session posture declared in code rather than left to a deployment's
   // MCP_SESSION_MODE (which still wins when it carries a meaningful value).
   // Every tool is a per-call read against the registry and none calls

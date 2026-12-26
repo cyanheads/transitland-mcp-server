@@ -1,6 +1,13 @@
 /** @fileoverview Render nullable Transitland values as literal Markdown text or links. */
 
-import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { escapeMarkdownInline, markdown, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+
+/** Code spans keep IDs copyable in raw text but collapse line endings to spaces. */
+export function formatId(value: string | number | null): string {
+  if (value === null || value === '') return formatValue(value);
+  const id = String(value);
+  return /[\r\n]/.test(id) ? formatValue(id) : markdown().inlineCode(id).build();
+}
 
 /** Render a value in a paragraph, preserving line breaks and markup as data. */
 export function formatValue(value: string | null): string {

@@ -8,7 +8,7 @@
 import { fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { bboxSchema, normalizeBbox } from '@/mcp-server/shared/bbox-schema.js';
-import { formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { formatId, formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
 
 const service = {
   listOperators: vi.fn(),
@@ -84,6 +84,41 @@ function cpuTimePerCall(run: () => void): number {
 }
 
 const timings = [
+  {
+    name: 'stop filter list',
+    maxSize: 80_000,
+    input: (size: number) => ' r, '.repeat(size / 4),
+    run: (served_by_onestop_ids: string) => findStopsTool.input.parse({ served_by_onestop_ids }),
+  },
+  {
+    name: 'feed-scoped key and padded window',
+    maxSize: 80_000,
+    input: (size: number) => ' \t\r\n'.repeat(size / 4),
+    run: (padding: string) =>
+      getDeparturesTool.input.safeParse({
+        stop_key: `${padding}f-feed: X `,
+        service_date: `${padding}x`,
+        start_time: `${padding}x`,
+      }),
+  },
+  {
+    name: 'backtick runs in IDs',
+    maxSize: 80_000,
+    input: (size: number) => '`'.repeat(size),
+    run: formatId,
+  },
+  {
+    name: 'terminal line break in an ID',
+    maxSize: 80_000,
+    input: (size: number) => `${'a'.repeat(size)}\n`,
+    run: formatId,
+  },
+  {
+    name: 'internal line breaks in IDs',
+    maxSize: 80_000,
+    input: (size: number) => 'a\r\nb'.repeat(size / 4),
+    run: formatId,
+  },
   {
     name: 'bbox digits',
     maxSize: 320_000,

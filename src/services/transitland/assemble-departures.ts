@@ -1,5 +1,5 @@
 /** @fileoverview Normalize and merge departures and alerts from a station tree. */
-import { blankToNull, modeForRouteType, wheelchairState } from './gtfs-values.js';
+import { blankToNull, gtfsId, modeForRouteType, wheelchairState } from './gtfs-values.js';
 import type {
   AlertRecord,
   DepartureRecord,
@@ -46,7 +46,7 @@ function normalizeDeparture(
       color: blankToNull(route?.route_color),
     },
     operatorName: blankToNull(route?.agency?.agency_name),
-    tripId: blankToNull(raw.trip?.trip_id),
+    tripId: gtfsId(raw.trip?.trip_id),
     directionId: raw.trip?.direction_id ?? null,
     wheelchairAccessible: wheelchairState(raw.trip?.wheelchair_accessible),
   };
@@ -104,7 +104,7 @@ export function assembleDepartures(
     const platform = {
       onestopId: blankToNull(source.onestop_id) ?? (source === stop ? key : null),
       code: blankToNull(source.platform_code),
-      stopId: blankToNull(source.stop_id),
+      stopId: gtfsId(source.stop_id),
       feedOnestopId: blankToNull(source.feed_version?.feed?.onestop_id),
       internalStopId: source.id ?? null,
     };

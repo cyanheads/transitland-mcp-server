@@ -1,35 +1,31 @@
 /**
  * @fileoverview transitland_find_operators — find transit operators/agencies by name,
- * near a point or bounding box, by country/region, or by Onestop ID. The entry point
+ * near a point or bounding box, by city, region, country, or Onestop ID. The entry point
  * for "what transit runs here?". Surfaces scheduled-data operators and their feeds.
  * @module mcp-server/tools/definitions/find-operators.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { bboxSchema, normalizeBbox } from '@/mcp-server/shared/bbox-schema.js';
+import { bboxSchema } from '@/mcp-server/shared/bbox-schema.js';
+import { discoveryParams } from '@/mcp-server/shared/discovery-params.js';
 import { enrichPage } from '@/mcp-server/shared/enrich-page.js';
-import { formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { formatId, formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { optionalTextSchema } from '@/mcp-server/shared/optional-text-schema.js';
 import { getTransitlandService } from '@/services/transitland/transitland-service.js';
 
 export const findOperatorsTool = tool('transitland_find_operators', {
   title: 'transitland-mcp-server: find operators',
   description:
-    'Find transit operators/agencies by name, near a point or within a bounding box, by country/region, or by Onestop ID. Returns each operator\'s Onestop ID, name, the agencies it covers, the places it serves, and the feeds it publishes. The entry point for "what transit runs here?". Transitland does not geocode place names — geocode a city to coordinates with openstreetmap_search_places first, then pass lat and lon (with an optional radius) or a bbox. Provide at least one of: search, lat+lon, bbox, onestop_id, or a place filter (adm0_name/adm1_name).',
+    'Find transit operators by name, location, or Onestop ID. Returns operator names and IDs, places served and published feeds. Use transitland_get_operator for individual agencies. Provide search, lat+lon, bbox, onestop_id, or a place filter (city_name, adm0_name, adm1_name, adm0_iso, adm1_iso). Place filters match registry entries directly. For a radius or bounding box, geocode place names with openstreetmap_search_places first.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
-    search: z
-      .string()
-      .optional()
-      .describe(
-        'Full-text search over operator and agency names (e.g. "BART", "Sound Transit"). Upstream-ranked. Combine with a place filter to disambiguate common names.',
-      ),
-    onestop_id: z
-      .string()
-      .optional()
-      .describe(
-        'Operator Onestop ID (e.g. "o-9q9-bart") for a direct lookup. For the complete record prefer transitland_get_operator.',
-      ),
+    search: optionalTextSchema.describe(
+      'Full-text search over operator and agency names (e.g. "BART", "Sound Transit"). Upstream-ranked. Combine with a place filter to disambiguate common names.',
+    ),
+    onestop_id: optionalTextSchema.describe(
+      'Operator Onestop ID (e.g. "o-9q9-bart") for a direct lookup. For the complete record prefer transitland_get_operator.',
+    ),
     lat: z
       .number()
       .min(-90)
@@ -53,18 +49,34 @@ export const findOperatorsTool = tool('transitland_find_operators', {
         'Search radius in meters around lat/lon (max 100,000). Operators are matched when their service area intersects the radius.',
       ),
     bbox: bboxSchema,
-    adm0_name: z
+    adm0_name: optionalTextSchema.describe(
+      'Filter to a country by full English name (e.g. "United States of America", "Germany"). Coarse — pair with search or geography to narrow.',
+    ),
+    adm1_name: optionalTextSchema.describe(
+      'Full region name in the registry (e.g. "California"). Pair with a country to disambiguate.',
+    ),
+    adm0_iso: z
       .string()
+      .regex(/^\s*(?:[A-Za-z]{2}\s*)?$/, 'Use a two-letter country code such as US.')
+      .toUpperCase()
       .optional()
-      .describe(
-        'Filter to a country by full English name (e.g. "United States of America", "Germany"). Coarse — pair with search or geography to narrow.',
-      ),
-    adm1_name: z
+      .pipe(optionalTextSchema)
+      .describe('ISO 3166-1 alpha-2 country code, e.g. US or CA. Case-insensitive.'),
+    adm1_iso: z
       .string()
+      .regex(
+        /^\s*(?:[A-Za-z]{2}-[A-Za-z0-9]{1,3}\s*)?$/,
+        'Use a full subdivision code such as US-WA or JP-13.',
+      )
+      .toUpperCase()
       .optional()
+      .pipe(optionalTextSchema)
       .describe(
-        'Filter to a state/province/region by full name (e.g. "California"). Use with adm0_name.',
+        'ISO 3166-2 subdivision code including the country prefix, e.g. US-WA or JP-13. Case-insensitive.',
       ),
+    city_name: optionalTextSchema.describe(
+      'Full registry city name, e.g. Seattle. Combine with adm1_iso to distinguish cities with the same name.',
+    ),
     limit: z
       .number()
       .int()
@@ -159,7 +171,7 @@ export const findOperatorsTool = tool('transitland_find_operators', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No search, coordinates, bbox, onestop_id, or place filter was provided (server-enforced guard — the API accepts unfiltered requests but returns a paginated global dump).',
       recovery:
-        'Provide at least one of: search, lat+lon, bbox, onestop_id, or adm0_name. For a place, geocode it with openstreetmap_search_places first.',
+        'Supply search, lat+lon, bbox, onestop_id, city_name, adm0_name, adm1_name, adm0_iso or adm1_iso. For coordinates, geocode with openstreetmap_search_places.',
     },
     {
       reason: 'incomplete_point',
@@ -179,46 +191,19 @@ export const findOperatorsTool = tool('transitland_find_operators', {
   ],
 
   async handler(input, ctx) {
-    const limit = Math.min(input.limit, 100);
-    if ((input.lat === undefined) !== (input.lon === undefined)) {
-      throw ctx.fail('incomplete_point');
-    }
-    const hasPoint = input.lat !== undefined && input.lon !== undefined;
-    const bbox = normalizeBbox(input.bbox);
-    const hasFilter =
-      !!input.search ||
-      !!input.onestop_id ||
-      hasPoint ||
-      !!bbox ||
-      !!input.adm0_name ||
-      !!input.adm1_name;
-    if (!hasFilter) {
-      throw ctx.fail('no_filter');
-    }
-
-    const params: Record<string, string | number | boolean | undefined> = {
-      limit,
-      search: input.search,
-      onestop_id: input.onestop_id,
-      adm0_name: input.adm0_name,
-      adm1_name: input.adm1_name,
-      bbox,
-      after: input.after,
-    };
-    if (hasPoint) {
-      params.lat = input.lat;
-      params.lon = input.lon;
-      params.radius = input.radius;
-    }
-
+    const params = discoveryParams(input, ctx.fail);
+    const hasPlace =
+      input.adm0_name || input.adm1_name || input.adm0_iso || input.adm1_iso || input.city_name;
     const page = await getTransitlandService().listOperators(params, ctx);
     enrichPage(ctx, page, {
-      limit,
+      limit: params.limit,
       requestedLimit: input.limit,
       after: input.after,
       firstPageNotice: page.notices?.length
         ? ''
-        : 'No operators matched. If you passed a place name, Transitland needs coordinates — geocode it with openstreetmap_search_places first, then pass lat/lon or bbox. Otherwise broaden the search or radius.',
+        : hasPlace
+          ? 'No operators matched. Use exact registry names for the city, country and region, or try adm0_iso (US) and adm1_iso (US-WA) for the country and region. Check other filters too.'
+          : 'No operators matched. Try city_name for a city, or geocode a place with openstreetmap_search_places and pass lat/lon or bbox. Otherwise broaden the search or radius.',
     });
     ctx.log.info('find_operators resolved', { count: page.items.length });
     return { operators: page.items };
@@ -233,9 +218,9 @@ export const findOperatorsTool = tool('transitland_find_operators', {
       lines.push(
         `**Operator:** ${formatValue(op.name)}${op.shortName === null ? '' : ` (${formatValue(op.shortName)})`}`,
       );
-      lines.push(`**Onestop ID:** ${formatValue(op.onestopId)}`);
+      lines.push(`**Onestop ID:** ${formatId(op.onestopId)}`);
       lines.push(`**Website:** ${formatUrl(op.website)}`);
-      lines.push(`**Wikidata:** ${formatValue(op.wikidataId)}`);
+      lines.push(`**Wikidata:** ${formatId(op.wikidataId)}`);
       if (op.places.length > 0) {
         const places = op.places
           .map((p) => [p.city, p.region, p.country].filter(Boolean).join(', '))
@@ -247,7 +232,7 @@ export const findOperatorsTool = tool('transitland_find_operators', {
       }
       if (op.feeds.length > 0) {
         lines.push(
-          `**Feeds:** ${op.feeds.map((f) => `${formatValue(f.onestopId)} (${formatValue(f.spec)})${f.name === null ? '' : ` "${formatValue(f.name)}"`}`).join(', ')}`,
+          `**Feeds:** ${op.feeds.map((f) => `${formatId(f.onestopId)} (${formatValue(f.spec)})${f.name === null ? '' : ` "${formatValue(f.name)}"`}`).join(', ')}`,
         );
       } else {
         lines.push('**Feeds:** Not available');

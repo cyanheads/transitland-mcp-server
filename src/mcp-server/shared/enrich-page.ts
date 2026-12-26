@@ -39,12 +39,13 @@ export function enrichPage(
       'The after value was ignored because operator-scoped feeds are returned on one page.',
     );
   }
-  if (count === 0) {
+  if (page.ignoredAfter) notices.push('The after value was ignored because the ID cannot match.');
+  if (count === 0 && firstPageNotice) {
     const emptyNotice =
-      !singlePage && after !== undefined
+      !singlePage && !page.ignoredAfter && after !== undefined
         ? 'This listing is exhausted for the supplied after cursor.'
         : firstPageNotice;
-    if (emptyNotice) notices.push(emptyNotice);
+    notices.push(emptyNotice);
   }
   if (count >= limit) {
     if (cursor === undefined) {

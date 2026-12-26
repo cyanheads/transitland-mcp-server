@@ -173,7 +173,7 @@ describe('TransitlandService.getOperator', () => {
       agencies: [
         { agencyId: '', agencyName: '', places: [] },
         {
-          agencyId: 'a',
+          agencyId: ' a ',
           agencyName: 'Agency',
           places: [{ country: 'US', region: 'WA', city: 'Seattle' }],
         },
@@ -272,8 +272,10 @@ describe('TransitlandService.listFeeds', () => {
               static_current: 'http://www.bart.gov/google_transit.zip',
               realtime_trip_updates: '',
             },
+            feed_state: { feed_version: { id: 101 } },
             feed_versions: [
               {
+                id: 101,
                 sha1: 'abc123',
                 fetched_at: '2026-06-10T23:22:37Z',
                 earliest_calendar_date: '2026-01-31',
@@ -300,24 +302,87 @@ describe('TransitlandService.listFeeds', () => {
     expect(feed.realtimeUrls.tripUpdates).toBeNull(); // empty string → null
     expect(feed.authorizationRequired).toBe(false); // empty auth type → not required
     expect(feed.latestFetch.fetchedAt).toBe('2026-06-10T23:22:37Z');
+    expect(feed.latestFetch).toMatchObject({
+      earliestServiceDate: '2026-01-31',
+      latestServiceDate: '2027-01-31',
+      sha1: 'abc123',
+    });
+    expect(feed).not.toHaveProperty('newestFetch');
   });
 
-  it('requests only the latest feed version (feed_versions.limit=1)', async () => {
+  it('never joins missing or unrelated IDs, even when the hashes match', async () => {
+    const version = {
+      sha1: 'same',
+      fetched_at: '2026-12-10',
+      earliest_calendar_date: '2027-01-01',
+    };
+    fetchMock.mockResolvedValueOnce(
+      okJson({
+        feeds: [
+          { feed_versions: [version] },
+          { feed_state: { feed_version: { sha1: 'same' } }, feed_versions: [version] },
+          {
+            feed_state: { feed_version: { id: 5, fetched_at: '2026-11-01' } },
+            feed_versions: [{ ...version, id: 6 }],
+          },
+          { feed_state: { feed_version: { id: 5, sha1: 'active' } }, feed_versions: null },
+          { feed_state: null, feed_versions: [] },
+          {
+            feed_state: { feed_version: { id: 7, sha1: 'verified' } },
+            feed_versions: [null, { id: 7, fetched_at: '2026-12-11' }],
+          },
+        ],
+      }),
+    );
+    const { items } = await makeService().listFeeds({}, createMockContext());
+    const unknown = {
+      fetchedAt: null,
+      earliestServiceDate: null,
+      latestServiceDate: null,
+      sha1: null,
+    };
+    expect(items.map((item) => item.latestFetch)).toEqual([
+      unknown,
+      { ...unknown, sha1: 'same' },
+      { ...unknown, fetchedAt: '2026-11-01' },
+      { ...unknown, sha1: 'active' },
+      unknown,
+      { ...unknown, sha1: 'verified', fetchedAt: '2026-12-11' },
+    ]);
+    for (const item of items.slice(0, 3)) {
+      expect(item.newestFetch).toEqual({
+        ...unknown,
+        sha1: 'same',
+        fetchedAt: '2026-12-10',
+        earliestServiceDate: '2027-01-01',
+      });
+    }
+    for (const item of items.slice(3)) expect(item).not.toHaveProperty('newestFetch');
+  });
+
+  it('requests history without limiting it to one potentially inactive version', async () => {
     fetchMock.mockResolvedValueOnce(okJson({ feeds: [] }));
     await makeService().listFeeds({ search: 'mbta' }, createMockContext());
     const url = fetchMock.mock.calls[0]![0] as string;
-    expect(url).toContain('feed_versions.limit=1');
+    expect(new URL(url).searchParams.has('feed_versions.limit')).toBe(false);
   });
 });
 
 describe('TransitlandService.getFeed', () => {
+  it('treats a missing feeds array as an invalid response, not an absent feed', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({}));
+    await expect(makeService().getFeed('f-none', createMockContext())).rejects.toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
   it('returns a present feed and declares an absent empty-array lookup', async () => {
     fetchMock.mockResolvedValueOnce(okJson({ feeds: [{ onestop_id: 'f-test', spec: 'GBFS' }] }));
     expect(await makeService().getFeed('f-test', createMockContext())).toMatchObject({
       onestopId: 'f-test',
       spec: 'GBFS',
     });
-    fetchMock.mockResolvedValueOnce(okJson({}));
+    fetchMock.mockResolvedValueOnce(okJson({ feeds: [] }));
     await expect(
       makeService().getFeed('f-none', createMockContext(), { reason: 'feed_not_found' }),
     ).rejects.toMatchObject({
@@ -555,7 +620,7 @@ describe('TransitlandService error classification', () => {
     );
     expect(() => getTransitlandService()).toThrow('not initialized');
     initTransitlandService({} as never, {} as never);
-    fetchMock.mockResolvedValueOnce(okJson({}));
+    fetchMock.mockResolvedValueOnce(okJson({ operators: [] }));
     expect(await getTransitlandService().listOperators({}, createMockContext())).toEqual({
       items: [],
     });
@@ -719,7 +784,7 @@ describe('sparse geography and route modes', () => {
         [0, 0, '1e-9', '1e-9'],
         [1e-12, -1e-12, '1e-12', '-1e-12'],
       ]) {
-        fetchMock.mockResolvedValueOnce(okJson({}));
+        fetchMock.mockResolvedValueOnce(okJson({ stops: [], routes: [], operators: [] }));
         await makeService()[method](
           { lat, lon, radius: 0, search: 'test', after: 42 },
           createMockContext(),

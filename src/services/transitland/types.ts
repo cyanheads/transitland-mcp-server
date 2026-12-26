@@ -16,11 +16,6 @@ export type WheelchairState = 'accessible' | 'not_accessible' | 'unknown';
 // Raw upstream shapes (what Transitland returns) — optional by default.
 // ---------------------------------------------------------------------------
 
-export interface RawMeta {
-  after?: number;
-  next?: string;
-}
-
 export interface RawPlace {
   adm0_iso?: string | null;
   adm0_name?: string | null;
@@ -87,6 +82,7 @@ export interface RawFeedUrls {
 export interface RawFeedVersion {
   earliest_calendar_date?: string | null;
   fetched_at?: string | null;
+  id?: number | null;
   latest_calendar_date?: string | null;
   sha1?: string | null;
   url?: string | null;
@@ -100,7 +96,8 @@ export interface RawAuthorization {
 
 export interface RawFeed {
   authorization?: RawAuthorization | null;
-  feed_versions?: RawFeedVersion[] | null;
+  feed_state?: { feed_version?: RawFeedVersionRef | null } | null;
+  feed_versions?: (RawFeedVersion | null)[] | null;
   id?: number;
   license?: RawLicense | null;
   name?: string | null;
@@ -119,6 +116,7 @@ export interface RawAgencyRef {
 export interface RawFeedVersionRef {
   feed?: { onestop_id?: string | null; id?: number } | null;
   fetched_at?: string | null;
+  id?: number | null;
   sha1?: string | null;
 }
 
@@ -237,6 +235,7 @@ export interface RawAlert {
 
 export interface Page<T> {
   after?: number;
+  ignoredAfter?: true;
   items: T[];
   notices?: string[];
 }
@@ -283,15 +282,17 @@ export interface OperatorRecord {
   website: string | null;
 }
 
+interface FeedFetch {
+  earliestServiceDate: string | null;
+  fetchedAt: string | null;
+  latestServiceDate: string | null;
+  sha1: string | null;
+}
+
 export interface FeedRecord {
   authorizationRequired: boolean;
   fetchUrl: string | null;
-  latestFetch: {
-    fetchedAt: string | null;
-    earliestServiceDate: string | null;
-    latestServiceDate: string | null;
-    sha1: string | null;
-  };
+  latestFetch: FeedFetch;
   license: {
     spdxIdentifier: string | null;
     url: string | null;
@@ -304,6 +305,7 @@ export interface FeedRecord {
     attributionInstructions: string | null;
   };
   name: string | null;
+  newestFetch?: FeedFetch;
   onestopId: string;
   realtimeUrls: {
     tripUpdates: string | null;

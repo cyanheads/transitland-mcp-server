@@ -8,47 +8,37 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { enrichPage } from '@/mcp-server/shared/enrich-page.js';
-import { formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { feedSchema } from '@/mcp-server/shared/feed-schema.js';
+import { formatId, formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { optionalTextSchema } from '@/mcp-server/shared/optional-text-schema.js';
 import { getTransitlandService } from '@/services/transitland/transitland-service.js';
+import type { FeedRecord } from '@/services/transitland/types.js';
 
-const triStateField = z.enum(['yes', 'no', 'unknown']);
+function formatFetch(version: FeedRecord['latestFetch']): string {
+  return `${formatValue(version.fetchedAt)} · calendar ${formatValue(version.earliestServiceDate)} → ${formatValue(version.latestServiceDate)} · sha1 ${formatId(version.sha1)}`;
+}
 
 export const findFeedsTool = tool('transitland_find_feeds', {
   title: 'transitland-mcp-server: find feeds',
   description:
-    "Discover GTFS, GTFS-Realtime, and GBFS feeds in the open-data registry. Filter by exact feed ID, operator, feed spec, fetch state, or a search term. Each feed returns its Onestop ID, spec, the fetch URL to download the data, the license terms (redistribution, commercial use, attribution, SPDX identifier where known), and the selected feed version's recorded fetch timestamp and service dates. Use this to answer \"where do I get this agency's GTFS, and may I redistribute it?\". Pass operator_onestop_id (from transitland_find_operators) to list exactly the feeds an operator publishes — the reliable way to a specific agency's feeds; the other filters narrow that set. Returns the open-data catalog entry, not departures; for schedules see transitland_get_departures. Provide at least one filter.",
+    'Discover GTFS, GTFS-Realtime, GBFS, and MDS feeds by exact feed ID, operator, feed spec, fetch state, or search term. Provide at least one filter. Pass operator_onestop_id from transitland_find_operators to list the feeds an operator publishes. Other filters narrow that set. Each result includes download and license details, the active version (latestFetch), and the newest fetch (newestFetch) when different or unconfirmed as active. A fetch timestamp alone does not establish service coverage. For departures use transitland_get_departures.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
-    onestop_id: z
-      .string()
-      .optional()
-      .describe(
-        'Exact feed Onestop ID (e.g. "f-9q9-bart") or positive internal feed ID as a string. Combines with the other filters.',
-      ),
-    operator_onestop_id: z
-      .string()
-      .optional()
-      .describe(
-        'Restrict to feeds published by this operator (Onestop ID, e.g. "o-9q9-bart"). The reliable way to find a specific agency\'s feeds — get the ID from transitland_find_operators.',
-      ),
-    spec: z
-      .string()
-      .pipe(
-        z.preprocess(
-          (value) => (typeof value === 'string' ? value.toLowerCase().replace(/_/g, '-') : value),
-          z.enum(['gtfs', 'gtfs-rt', 'gbfs', 'mds']),
-        ),
-      )
-      .optional()
+    onestop_id: optionalTextSchema.describe(
+      'Exact feed Onestop ID (e.g. "f-9q9-bart") or positive internal feed ID as a string. Combines with the other filters.',
+    ),
+    operator_onestop_id: optionalTextSchema.describe(
+      'Restrict to feeds published by this operator (Onestop ID, e.g. "o-9q9-bart"). The reliable way to find a specific agency\'s feeds — get the ID from transitland_find_operators.',
+    ),
+    spec: optionalTextSchema
+      .transform((value) => value?.toLowerCase().replaceAll('_', '-'))
+      .pipe(z.enum(['gtfs', 'gtfs-rt', 'gbfs', 'mds']).optional())
       .describe(
         'Filter by feed spec. "gtfs" = static schedule data; "gtfs-rt" = real-time (trip updates, vehicle positions, alerts); "gbfs" = bikeshare/micromobility; "mds" = mobility data spec. Omit to return all specs. The API accepts both lowercase ("gtfs-rt") and uppercase ("GTFS_RT") on input; the output spec is always uppercase (GTFS, GTFS_RT, GBFS, MDS).',
       ),
-    search: z
-      .string()
-      .optional()
-      .describe(
-        'Full-text search over feed names and identifiers (e.g. "511 Regional", "MBTA"). Useful when you know a feed by name but not its operator.',
-      ),
+    search: optionalTextSchema.describe(
+      'Full-text search over feed names and identifiers (e.g. "511 Regional", "MBTA"). Useful when you know a feed by name but not its operator.',
+    ),
     fetch_error: z
       .boolean()
       .optional()
@@ -73,104 +63,8 @@ export const findFeedsTool = tool('transitland_find_feeds', {
   }),
   output: z.object({
     feeds: z
-      .array(
-        z
-          .object({
-            onestopId: z
-              .string()
-              .describe('Feed Onestop ID (e.g. "f-9q9-bart"). The durable handle for this feed.'),
-            spec: z.string().describe('Feed spec: GTFS, GTFS_RT, GBFS, or MDS.'),
-            name: z
-              .string()
-              .nullable()
-              .describe('Feed name. Often null for single-operator feeds.'),
-            fetchUrl: z
-              .string()
-              .nullable()
-              .describe(
-                'Download or discovery URL for this feed spec. Null when the registry has no current URL.',
-              ),
-            realtimeUrls: z
-              .object({
-                tripUpdates: z
-                  .string()
-                  .nullable()
-                  .describe(
-                    'GTFS-RT trip-updates endpoint (delays/predictions). Non-null implies this feed powers real-time departures.',
-                  ),
-                vehiclePositions: z
-                  .string()
-                  .nullable()
-                  .describe('GTFS-RT vehicle-positions endpoint.'),
-                alerts: z.string().nullable().describe('GTFS-RT service-alerts endpoint.'),
-              })
-              .describe('GTFS-RT endpoints. All null when the registry lists none.'),
-            license: z
-              .object({
-                spdxIdentifier: z
-                  .string()
-                  .nullable()
-                  .describe(
-                    'SPDX license identifier (e.g. "CC-BY-4.0") when the registry knows it. Null/unknown is common — do not infer a license that is not stated.',
-                  ),
-                url: z.string().nullable().describe('URL of the license or terms-of-use document.'),
-                redistributionAllowed: triStateField.describe(
-                  'Whether redistribution is permitted. "unknown" when the registry has no value — surface honestly, do not assume permissive.',
-                ),
-                commercialUseAllowed: triStateField.describe(
-                  'Whether commercial use is permitted.',
-                ),
-                createDerivedProduct: triStateField.describe(
-                  'Whether derived products are permitted.',
-                ),
-                useWithoutAttribution: triStateField.describe(
-                  'Whether attribution can be omitted. "unknown" means the registry has no recorded term.',
-                ),
-                shareAlikeOptional: triStateField.describe(
-                  'Whether share-alike terms are optional.',
-                ),
-                attributionInstructions: z
-                  .string()
-                  .nullable()
-                  .describe('Attribution instructions when published.'),
-                attributionText: z
-                  .string()
-                  .nullable()
-                  .describe('Required attribution text, when specified.'),
-              })
-              .describe(
-                'License/terms as recorded by Transitland. Empty registry fields are normalized to "unknown" or null — never fabricated. Confirm against the license url before redistributing.',
-              ),
-            latestFetch: z
-              .object({
-                fetchedAt: z
-                  .string()
-                  .nullable()
-                  .describe('ISO 8601 fetch timestamp recorded on the selected feed version.'),
-                earliestServiceDate: z
-                  .string()
-                  .nullable()
-                  .describe('Earliest calendar date the current data covers (YYYY-MM-DD).'),
-                latestServiceDate: z
-                  .string()
-                  .nullable()
-                  .describe(
-                    'Latest calendar date the current data covers — when service data runs out.',
-                  ),
-                sha1: z.string().nullable().describe('Content hash of the fetched feed version.'),
-              })
-              .describe(
-                'Recorded fetch timestamp and service coverage of the selected feed version.',
-              ),
-            authorizationRequired: z
-              .boolean()
-              .describe(
-                'True when fetching the feed itself needs a separate API key/registration (the fetchUrl alone is insufficient).',
-              ),
-          })
-          .describe('A matching feed with fetch URL, license, and freshness.'),
-      )
-      .describe('Matching feeds with fetch URLs, license terms, and freshness.'),
+      .array(feedSchema)
+      .describe('Matching feeds with fetch URLs, license terms, and version metadata.'),
   }),
   enrichment: {
     totalCount: z.number().describe('Number of feeds returned.'),
@@ -252,9 +146,11 @@ export const findFeedsTool = tool('transitland_find_feeds', {
       requestedLimit: input.limit,
       after: input.after,
       singlePage: Boolean(input.operator_onestop_id),
-      firstPageNotice: input.operator_onestop_id
-        ? 'This operator publishes no feeds matching these filters. Broaden the filters or check the operator record with transitland_get_operator.'
-        : 'No feeds matched. Check the exact feed ID or broaden the filters. To find an operator’s feeds, get its Onestop ID with transitland_find_operators and pass it as operator_onestop_id.',
+      firstPageNotice: page.notices?.length
+        ? ''
+        : input.operator_onestop_id
+          ? 'This operator publishes no feeds matching these filters. Broaden the filters or check the operator record with transitland_get_operator.'
+          : 'No feeds matched. Check the exact feed ID or broaden the filters. To find an operator’s feeds, get its Onestop ID with transitland_find_operators and pass it as operator_onestop_id.',
     });
     ctx.log.info('find_feeds resolved', { count: page.items.length });
     return { feeds: page.items };
@@ -266,7 +162,7 @@ export const findFeedsTool = tool('transitland_find_feeds', {
     }
     const lines: string[] = [];
     for (const feed of result.feeds) {
-      lines.push(`**Feed:** ${formatValue(feed.onestopId)} — ${formatValue(feed.spec)}`);
+      lines.push(`**Feed:** ${formatId(feed.onestopId)} — ${formatValue(feed.spec)}`);
       lines.push(`**Name:** ${formatValue(feed.name)}`);
       lines.push(`**Fetch URL:** ${formatUrl(feed.fetchUrl)}`);
       lines.push(
@@ -282,15 +178,13 @@ export const findFeedsTool = tool('transitland_find_feeds', {
       }
       const lic = feed.license;
       lines.push(
-        `**License:** SPDX ${formatValue(lic.spdxIdentifier ?? 'unknown')} · redistribution ${lic.redistributionAllowed} · commercial ${lic.commercialUseAllowed} · derived ${lic.createDerivedProduct} · attribution-optional ${lic.useWithoutAttribution} · share-alike-optional ${lic.shareAlikeOptional}`,
+        `**License:** SPDX ${lic.spdxIdentifier === null ? 'unknown' : formatId(lic.spdxIdentifier)} · redistribution ${lic.redistributionAllowed} · commercial ${lic.commercialUseAllowed} · derived ${lic.createDerivedProduct} · attribution-optional ${lic.useWithoutAttribution} · share-alike-optional ${lic.shareAlikeOptional}`,
       );
       lines.push(`**License URL:** ${formatUrl(lic.url)}`);
       lines.push(`**Attribution text:** ${formatValue(lic.attributionText)}`);
       lines.push(`**Attribution instructions:** ${formatValue(lic.attributionInstructions)}`);
-      const fetch = feed.latestFetch;
-      lines.push(
-        `**Feed version fetch timestamp:** ${formatValue(fetch.fetchedAt)} · covers ${formatValue(fetch.earliestServiceDate)} → ${formatValue(fetch.latestServiceDate)} · sha1 ${formatValue(fetch.sha1)}`,
-      );
+      lines.push(`**Active version:** fetched ${formatFetch(feed.latestFetch)}`);
+      if (feed.newestFetch) lines.push(`**Newest fetch:** ${formatFetch(feed.newestFetch)}`);
       lines.push('');
     }
     return [{ type: 'text', text: lines.join('\n').trimEnd() }];

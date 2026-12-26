@@ -7,7 +7,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { formatId, formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
 import { getTransitlandService } from '@/services/transitland/transitland-service.js';
 
 export const getOperatorTool = tool('transitland_get_operator', {
@@ -18,6 +18,7 @@ export const getOperatorTool = tool('transitland_get_operator', {
   input: z.object({
     operator_key: z
       .string()
+      .trim()
       .min(1)
       .describe(
         'Operator Onestop ID (e.g. "o-9q9-bart"). Get one from transitland_find_operators or an operator reference in another result.',
@@ -111,10 +112,10 @@ export const getOperatorTool = tool('transitland_get_operator', {
     lines.push(
       `**Operator:** ${formatValue(result.name)}${result.shortName === null ? '' : ` (${formatValue(result.shortName)})`}`,
     );
-    lines.push(`**Onestop ID:** ${formatValue(result.onestopId)}`);
+    lines.push(`**Onestop ID:** ${formatId(result.onestopId)}`);
     lines.push(`**Website:** ${formatUrl(result.website)}`);
     lines.push(
-      `**Tags:** Wikidata ${formatValue(result.tags.wikidataId)} · NTD ${formatValue(result.tags.usNtdId)} · Twitter ${formatValue(result.tags.twitter)}`,
+      `**Tags:** Wikidata ${formatId(result.tags.wikidataId)} · NTD ${formatId(result.tags.usNtdId)} · Twitter ${formatValue(result.tags.twitter)}`,
     );
     if (result.agencies.length > 0) {
       lines.push('', '### Agencies');
@@ -124,7 +125,7 @@ export const getOperatorTool = tool('transitland_get_operator', {
           .filter(Boolean)
           .join(' · ');
         lines.push(
-          `- ${formatValue(agency.agencyName)} (${formatValue(agency.agencyId)})${places ? ` — ${formatValue(places)}` : ''}`,
+          `- ${formatValue(agency.agencyName)} (${formatId(agency.agencyId)})${places ? ` — ${formatValue(places)}` : ''}`,
         );
       }
     }
@@ -132,7 +133,7 @@ export const getOperatorTool = tool('transitland_get_operator', {
       lines.push('', '### Feeds');
       for (const feed of result.feeds) {
         lines.push(
-          `- ${formatValue(feed.onestopId)} (${formatValue(feed.spec)})${feed.name === null ? '' : ` — ${formatValue(feed.name)}`}`,
+          `- ${formatId(feed.onestopId)} (${formatValue(feed.spec)})${feed.name === null ? '' : ` — ${formatValue(feed.name)}`}`,
         );
       }
     }

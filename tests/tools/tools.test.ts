@@ -11,6 +11,8 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bboxSchema, normalizeBbox } from '@/mcp-server/shared/bbox-schema.js';
+import { formatId } from '@/mcp-server/shared/format-value.js';
+import { gtfsId } from '@/services/transitland/gtfs-values.js';
 
 const service = {
   listOperators: vi.fn(),
@@ -37,7 +39,46 @@ beforeEach(() => {
   for (const fn of Object.values(service)) fn.mockReset();
 });
 
+describe('literal identifiers', () => {
+  it.each([
+    [null, 'Not available'],
+    ['', ''],
+    [0, '`0`'],
+    ['a\\~b', '`a\\~b`'],
+    ['[x](url)', '`[x](url)`'],
+    ['`x``', '``` `x`` ```'],
+    [' x ', '`  x  `'],
+    ['a\rb\nc', 'a&#13;b\\\nc'],
+  ] as const)('renders %j as data', (input, expected) => {
+    expect(formatId(input)).toBe(expected);
+  });
+
+  it('keeps padding only on present GTFS identifiers', () => {
+    expect(gtfsId(' 00:3\\~a ')).toBe(' 00:3\\~a ');
+    expect(gtfsId('  ')).toBeNull();
+    expect(gtfsId('')).toBeNull();
+    expect(gtfsId(undefined)).toBeNull();
+  });
+});
+
 describe('revised tool contracts', () => {
+  it('advertises optional string fields and padded or empty GTFS windows', () => {
+    const schema = z.toJSONSchema(getDeparturesTool.input, { io: 'input' });
+    expect(schema.required).toEqual(['stop_key']);
+    for (const [field, value] of [
+      ['service_date', ' 2028-02-29 '],
+      ['start_time', ' 25:10:11 '],
+    ] as const) {
+      const property = schema.properties?.[field];
+      expect(property).toMatchObject({ type: 'string', pattern: expect.any(String) });
+      if (typeof property !== 'object' || !property.pattern) throw new Error(field);
+      const pattern = new RegExp(property.pattern);
+      expect(value).toMatch(pattern);
+      expect(' ').toMatch(pattern);
+      expect('bogus').not.toMatch(pattern);
+    }
+  });
+
   it.each([
     ['', undefined],
     ['  ', undefined],
@@ -68,7 +109,7 @@ describe('revised tool contracts', () => {
   });
 
   it('advertises the bbox pattern in JSON Schema', () => {
-    expect(z.toJSONSchema(findStopsTool.input)).toMatchObject({
+    expect(z.toJSONSchema(findStopsTool.input, { io: 'input' })).toMatchObject({
       properties: { bbox: { type: 'string', pattern: expect.any(String) } },
     });
   });
@@ -321,7 +362,9 @@ describe('transitland_find_operators', () => {
       ],
     });
     const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
-    expect(text).toContain('o-9q9-bart');
+    expect(text).toContain('`o-9q9-bart`');
+    expect(text).toContain('`f-9q9-bart`');
+    expect(text).toContain('`Q610120`');
     expect(text).toContain('BART Static');
   });
 });
@@ -396,7 +439,7 @@ describe('transitland_get_operator', () => {
     const text = blocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
     expect(text).toContain('Seattle, Washington, US');
     expect(text).toContain('Named feed');
-    expect(text).toContain('NTD 123 · Twitter handle');
+    expect(text).toContain('NTD `123` · Twitter handle');
   });
 });
 
@@ -534,7 +577,9 @@ describe('transitland_find_routes', () => {
   it('format renders the route Onestop ID and mode', () => {
     const blocks = findRoutesTool.format!({ routes: [route] });
     const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
-    expect(text).toContain('r-9q9p-800');
+    expect(text).toContain('`r-9q9p-800`');
+    expect(text).toContain('`o-9q9-actransit`');
+    expect(text).toContain('`f-sf~bay~area~rg`');
     expect(text).toContain('bus');
   });
 });
@@ -604,7 +649,7 @@ describe('transitland_find_stops', () => {
   it('format renders the location type integer and label', () => {
     const blocks = findStopsTool.format!({ stops: [stop] });
     const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
-    expect(text).toContain('s-9q8yyw3xjw-powell');
+    expect(text).toContain('`s-9q8yyw3xjw-powell`');
     expect(text).toContain('station (1)');
   });
 });
@@ -758,7 +803,7 @@ describe('transitland_get_departures', () => {
     expect(text).toContain('2026-06-13T15:00:00Z → Not available');
     expect(text).toContain('**Trip alerts**');
     expect(text).toContain('Trip rerouted');
-    expect(text).toContain('**Platform:** s-platform · **Platform code:** 2');
+    expect(text).toContain('**Platform:** `s-platform` · **Platform code:** 2');
     expect(text).toContain('**Service date:** 2026-06-12');
 
     service.getDepartures.mockResolvedValueOnce({

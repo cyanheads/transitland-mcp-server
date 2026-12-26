@@ -29,6 +29,7 @@ import { getServerConfig } from '@/config/server-config.js';
 import { assembleDepartures } from './assemble-departures.js';
 import {
   blankToNull,
+  gtfsId,
   locationTypeLabel,
   modeForRouteType,
   wheelchairState,
@@ -45,7 +46,8 @@ import type {
   PlaceSummary,
   RawFeed,
   RawFeedRef,
-  RawMeta,
+  RawFeedVersion,
+  RawFeedVersionRef,
   RawOperator,
   RawPlace,
   RawRoute,
@@ -128,7 +130,7 @@ function normalizeOperatorSummary(raw: RawOperator): OperatorSummary {
 
 function normalizeOperatorRecord(raw: RawOperator): OperatorRecord {
   const agencies: OperatorAgency[] = (raw.agencies ?? []).map((a) => ({
-    agencyId: blankToNull(a.agency_id) ?? '',
+    agencyId: gtfsId(a.agency_id) ?? '',
     agencyName: blankToNull(a.agency_name) ?? '',
     places: distinctPlaces(a.places ?? []),
   }));
@@ -147,8 +149,26 @@ function normalizeOperatorRecord(raw: RawOperator): OperatorRecord {
   };
 }
 
+function feedFetch(
+  version: RawFeedVersion | null | undefined,
+  pointer?: RawFeedVersionRef | null,
+): FeedRecord['latestFetch'] {
+  return {
+    fetchedAt: blankToNull(pointer?.fetched_at) ?? blankToNull(version?.fetched_at),
+    earliestServiceDate: blankToNull(version?.earliest_calendar_date),
+    latestServiceDate: blankToNull(version?.latest_calendar_date),
+    sha1: blankToNull(pointer?.sha1) ?? blankToNull(version?.sha1),
+  };
+}
+
 function normalizeFeed(raw: RawFeed): FeedRecord {
-  const latest = (raw.feed_versions ?? [])[0];
+  // Transitland can fetch a future timetable before it becomes active.
+  const pointer = raw.feed_state?.feed_version;
+  const newest = raw.feed_versions?.find((version) => version !== null);
+  const active =
+    pointer?.id == null
+      ? undefined
+      : raw.feed_versions?.find((version) => version?.id === pointer.id);
   const authType = blankToNull(raw.authorization?.type);
   const spec = blankToNull(raw.spec) ?? 'unknown';
   const fetchUrl =
@@ -178,12 +198,8 @@ function normalizeFeed(raw: RawFeed): FeedRecord {
       attributionText: blankToNull(raw.license?.attribution_text),
       attributionInstructions: blankToNull(raw.license?.attribution_instructions),
     },
-    latestFetch: {
-      fetchedAt: blankToNull(latest?.fetched_at),
-      earliestServiceDate: blankToNull(latest?.earliest_calendar_date),
-      latestServiceDate: blankToNull(latest?.latest_calendar_date),
-      sha1: blankToNull(latest?.sha1),
-    },
+    latestFetch: feedFetch(active, pointer),
+    ...(newest && newest !== active && { newestFetch: feedFetch(newest) }),
     authorizationRequired: authType !== null,
   };
 }
@@ -224,7 +240,7 @@ function normalizeStop(raw: RawStop, parents: ReadonlyMap<number, string>): Stop
     onestopId: blankToNull(raw.onestop_id) ?? '',
     name: blankToNull(raw.stop_name),
     code: blankToNull(raw.stop_code),
-    stopId: blankToNull(raw.stop_id),
+    stopId: gtfsId(raw.stop_id),
     platformCode: blankToNull(raw.platform_code),
     description: blankToNull(raw.stop_desc),
     lat: coords?.[1] ?? null,
@@ -256,6 +272,16 @@ function internalId(value: QueryValue): string | undefined {
 function matchInternalId(raw: { id?: number }, wanted: string): boolean {
   return Number.isSafeInteger(raw.id) && String(raw.id) === wanted;
 }
+
+/** A local ID guard never consulted the upstream cursor. */
+function localMiss(after: QueryValue): Page<never> {
+  return { items: [], ...(after !== undefined && { ignoredAfter: true }) };
+}
+
+const EnvelopeSchema = z.looseObject({
+  meta: z.object({ after: z.int().nullish() }).nullish(),
+});
+const RecordsSchema = z.array(z.looseObject({}));
 
 const ParentDetailSchema = z.object({
   stops: z.array(
@@ -341,14 +367,14 @@ export class TransitlandService {
    * `expectedStatuses` marks statuses the caller treats as outcomes rather than
    * failures (a 404 mapped to not-found/null), dropping them to debug-level logs.
    */
-  private request<T>(
+  private request(
     path: string,
     params: Record<string, QueryValue>,
     ctx: Context,
     operation: string,
     notFoundLookup?: NotFoundLookup,
     options: { expectedStatuses?: number[]; signal?: AbortSignal; maxRetries?: number } = {},
-  ): Promise<T> {
+  ): Promise<unknown> {
     const url = this.buildUrl(path, params);
     const signal = options.signal ?? ctx.signal;
     // Child context under the handler's own — inherits requestId/traceId/
@@ -376,7 +402,7 @@ export class TransitlandService {
           throw this.classifyFetchError(err, path, notFoundLookup);
         }
         const text = await response.text();
-        return this.parse<T>(text, path);
+        return this.parse(text, path);
       },
       {
         operation,
@@ -438,7 +464,7 @@ export class TransitlandService {
     return err as Error;
   }
 
-  private parse<T>(text: string, path: string): T {
+  private parse(text: string, path: string): unknown {
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -452,14 +478,14 @@ export class TransitlandService {
     // Transitland surfaces 4xx as {"error": "..."} JSON; the HTTP layer already
     // threw for those. A 200 body carrying an error string is unexpected.
     if (parsed && typeof parsed === 'object' && 'error' in parsed && !('meta' in parsed)) {
-      const message = String((parsed as { error: unknown }).error);
+      const message = String(parsed.error);
       if (/not found/i.test(message)) throw notFound(`Transitland: ${message}`, { path });
       if (/unauthor/i.test(message)) {
         throw unauthorized(`Transitland: ${message}. Verify TRANSITLAND_API_KEY.`, { path });
       }
       throw serviceUnavailable(`Transitland: ${message}`, { path });
     }
-    return parsed as T;
+    return parsed;
   }
 
   /**
@@ -467,10 +493,19 @@ export class TransitlandService {
    * `meta.next` URL embeds the apikey in plaintext and is deliberately discarded
    * — only the opaque `after` cursor is surfaced.
    */
-  private extractPage<T>(body: { meta?: RawMeta } & Record<string, unknown>, key: string): Page<T> {
-    const items = (body[key] as T[] | undefined) ?? [];
-    const after = body.meta?.after;
-    return after === undefined ? { items } : { items, after };
+  private extractPage(body: unknown, key: 'operators' | 'feeds' | 'routes' | 'stops') {
+    const envelope = EnvelopeSchema.safeParse(body);
+    if (!envelope.success) {
+      throw serializationError(`Transitland returned a malformed ${key} response or cursor.`);
+    }
+    const records = RecordsSchema.safeParse(envelope.data[key]);
+    if (!records.success) {
+      throw serializationError(
+        `Transitland returned an invalid response. Expected an array of ${key} records.`,
+      );
+    }
+    const after = envelope.data.meta?.after;
+    return { items: records.data, ...(after != null && { after }) };
   }
 
   // --- Operators ----------------------------------------------------------
@@ -480,15 +515,10 @@ export class TransitlandService {
     ctx: Context,
   ): Promise<Page<OperatorSummary>> {
     if (internalId(params.onestop_id) !== undefined) {
-      return { items: [], notices: [OPERATOR_ID_GUIDANCE] };
+      return { ...localMiss(params.after), notices: [OPERATOR_ID_GUIDANCE] };
     }
-    const body = await this.request<{ meta?: RawMeta; operators?: RawOperator[] }>(
-      '/operators',
-      params,
-      ctx,
-      'transitland.listOperators',
-    );
-    const page = this.extractPage<RawOperator>(body, 'operators');
+    const body = await this.request('/operators', params, ctx, 'transitland.listOperators');
+    const page: Page<RawOperator> = this.extractPage(body, 'operators');
     return {
       items: page.items.map(normalizeOperatorSummary),
       ...(page.after !== undefined && { after: page.after }),
@@ -509,7 +539,7 @@ export class TransitlandService {
       kind: 'operator',
       ...(failReason && { fail: failReason }),
     };
-    const body = await this.request<{ operators?: RawOperator[] }>(
+    const body = await this.request(
       `/operators/${encodeURIComponent(key)}`,
       {},
       ctx,
@@ -517,7 +547,8 @@ export class TransitlandService {
       lookup,
       { expectedStatuses: [404] },
     );
-    const raw = body.operators?.find((operator) => operator.onestop_id === key);
+    const operators: RawOperator[] = this.extractPage(body, 'operators').items;
+    const raw = operators.find((operator) => operator.onestop_id === key);
     if (!raw) throw this.notFoundFor(lookup);
     return normalizeOperatorRecord(raw);
   }
@@ -528,7 +559,7 @@ export class TransitlandService {
     const exact = params.onestop_id;
     const id = internalId(exact);
     if (typeof exact === 'string' && (exact.trim() === '' || exact.includes(',') || id === '0')) {
-      return { items: [] };
+      return localMiss(params.after);
     }
     const page = await this.fetchFeedPage(
       id === undefined ? params : { ...params, onestop_id: undefined, id },
@@ -551,19 +582,19 @@ export class TransitlandService {
     ctx: Context,
     signal?: AbortSignal,
   ): Promise<Page<RawFeed>> {
-    const body = await this.request<{ meta?: RawMeta; feeds?: RawFeed[] }>(
+    const body = await this.request(
       '/feeds',
-      { ...params, 'feed_versions.limit': 1 },
+      params,
       ctx,
       'transitland.listFeeds',
       undefined,
       signal && { signal, expectedStatuses: [404] },
     );
-    return this.extractPage<RawFeed>(body, 'feeds');
+    return this.extractPage(body, 'feeds');
   }
 
   /**
-   * Fetch the raw feed record for a key (latest version only). Returns null when
+   * Fetch the raw feed record with its version history. Returns null when
    * the feed is absent — both the HTTP 404 and 200-with-empty-array cases — so
    * callers choose whether absence is an error (`getFeed`) or skippable
    * (`listFeedsForOperator`, where a stale operator feed-ref shouldn't fail all).
@@ -576,16 +607,17 @@ export class TransitlandService {
     const id = internalId(key);
     if (id === '0') return null;
     try {
-      const body = await this.request<{ feeds?: RawFeed[] }>(
+      const body = await this.request(
         `/feeds/${encodeURIComponent(id ?? key)}`,
-        { 'feed_versions.limit': 1 },
+        {},
         ctx,
         'transitland.getFeed',
         undefined,
         { expectedStatuses: [404], ...(signal && { signal }) },
       );
+      const feeds: RawFeed[] = this.extractPage(body, 'feeds').items;
       return (
-        body.feeds?.find((raw) =>
+        feeds.find((raw) =>
           id === undefined ? raw.onestop_id === key : matchInternalId(raw, id),
         ) ?? null
       );
@@ -659,12 +691,14 @@ export class TransitlandService {
         const cappedIds = feedIds.slice(0, opts.limit);
         const raws = await Promise.all(cappedIds.map((key) => this.fetchFeedRaw(key, ctx, signal)));
         const missing = cappedIds.filter((_, index) => raws[index] === null);
-        return {
-          items: raws.filter((raw): raw is RawFeed => raw !== null).map(normalizeFeed),
-          ...(missing.length > 0 && {
-            notices: [`Could not resolve operator feed references: ${missing.join(', ')}.`],
-          }),
-        };
+        const items = raws.filter((raw): raw is RawFeed => raw !== null).map(normalizeFeed);
+        if (!missing.length) return { items };
+        const unchecked = feedIds.length - cappedIds.length;
+        const coverage = unchecked ? ` The limit left ${unchecked} unchecked.` : '';
+        const retry =
+          unchecked && opts.limit < 100 ? ' Raise the limit up to 100 to check more.' : '';
+        const notice = `Could not resolve operator feed references: ${missing.join(', ')}.${coverage}${retry} Use transitland_get_operator to see all references, then pass an onestop_id to transitland_find_feeds.`;
+        return { items, notices: [notice] };
       },
       {
         operation: 'transitland.listFeedsForOperator',
@@ -704,14 +738,14 @@ export class TransitlandService {
 
   async listRoutes(params: Record<string, QueryValue>, ctx: Context): Promise<Page<RouteRecord>> {
     const id = internalId(params.onestop_id);
-    if (id === '0') return { items: [] };
-    const body = await this.request<{ meta?: RawMeta; routes?: RawRoute[] }>(
+    if (id === '0') return localMiss(params.after);
+    const body = await this.request(
       '/routes',
       id === undefined ? params : { ...params, onestop_id: undefined, id },
       ctx,
       'transitland.listRoutes',
     );
-    const page = this.extractPage<RawRoute>(body, 'routes');
+    const page: Page<RawRoute> = this.extractPage(body, 'routes');
     if (id !== undefined) page.items = page.items.filter((raw) => matchInternalId(raw, id));
     return {
       items: page.items.map(normalizeRoute),
@@ -725,14 +759,14 @@ export class TransitlandService {
   async listStops(params: Record<string, QueryValue>, ctx: Context): Promise<Page<StopRecord>> {
     const startedAt = performance.now();
     const id = internalId(params.onestop_id);
-    if (id === '0') return { items: [] };
-    const body = await this.request<{ meta?: RawMeta; stops?: RawStop[] }>(
+    if (id === '0') return localMiss(params.after);
+    const body = await this.request(
       '/stops',
       id === undefined ? params : { ...params, onestop_id: undefined, id },
       ctx,
       'transitland.listStops',
     );
-    const page = this.extractPage<RawStop>(body, 'stops');
+    const page: Page<RawStop> = this.extractPage(body, 'stops');
     const items =
       id === undefined ? page.items : page.items.filter((raw) => matchInternalId(raw, id));
     const parents = new Map<number, string>();
@@ -785,7 +819,7 @@ export class TransitlandService {
         const id = next.value;
         try {
           const path = `/stops/${id}`;
-          const body = await this.request<unknown>(
+          const body = await this.request(
             path,
             {},
             ctx,
@@ -857,13 +891,14 @@ export class TransitlandService {
     | { found: true; result: DeparturesResult; truncated: boolean; childCapReached: boolean }
   > {
     const limit = typeof params.limit === 'number' ? params.limit : undefined;
-    const body = await this.request<{ stops?: RawStopWithDepartures[] }>(
+    const body = await this.request(
       `/stops/${encodeURIComponent(key).replaceAll('%3A', ':')}/departures`,
       { ...params, limit: limit === undefined ? undefined : limit + 1, include_alerts: true },
       ctx,
       'transitland.getDepartures',
     );
-    const [stop, ...otherStops] = body.stops ?? [];
+    const stops: RawStopWithDepartures[] = this.extractPage(body, 'stops').items;
+    const [stop, ...otherStops] = stops;
     if (!stop) {
       return { found: false };
     }

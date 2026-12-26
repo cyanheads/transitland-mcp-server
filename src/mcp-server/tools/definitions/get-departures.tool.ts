@@ -7,9 +7,12 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { formatId, formatUrl, formatValue } from '@/mcp-server/shared/format-value.js';
+import { optionalTextSchema } from '@/mcp-server/shared/optional-text-schema.js';
 import { getTransitlandService } from '@/services/transitland/transitland-service.js';
 import type { AlertRecord } from '@/services/transitland/types.js';
+
+const MAX_WINDOW_SECONDS = 86400;
 
 const alertSchema = z
   .object({
@@ -73,6 +76,12 @@ export const getDeparturesTool = tool('transitland_get_departures', {
     stop_key: z
       .string()
       .min(1)
+      .transform((key) => {
+        // Only the feed prefix is a public ID. Everything after the first colon is opaque.
+        const separator = key.indexOf(':');
+        return separator < 0 ? key.trim() : key.slice(0, separator).trim() + key.slice(separator);
+      })
+      .pipe(z.string().min(1))
       .describe(
         'Stop, station, or platform Onestop ID (e.g. "s-9q8yyw3xjw-powell"), internal integer ID, or feed-scoped key <feedOnestopId>:<stopId>. Find the IDs with transitland_find_stops.',
       ),
@@ -80,26 +89,30 @@ export const getDeparturesTool = tool('transitland_get_departures', {
       .number()
       .int()
       .min(60)
-      .max(86400)
+      .max(MAX_WINDOW_SECONDS)
       .default(3600)
       .describe(
         'Window in seconds from now, or from start_time when supplied. Default 3600 (1h), maximum 86400 (24h). Ignored when service_date is supplied without start_time.',
       ),
     service_date: z
-      .union([z.literal(''), z.iso.date().describe('Service date as YYYY-MM-DD')])
+      .string()
+      .regex(/^\s*(?:\d{4}-\d{2}-\d{2}\s*)?$/, 'Expected a service date in YYYY-MM-DD format.')
       .optional()
+      .pipe(optionalTextSchema)
+      .pipe(z.iso.date().optional())
       .describe(
-        'Request a particular GTFS service date (YYYY-MM-DD), starting at its first departure by default. Omit or pass an empty string for the current-time window.',
+        'Request a particular GTFS service date (YYYY-MM-DD), starting at its first departure by default. Omit or leave blank for the current-time window.',
       ),
     start_time: z
       .string()
       .regex(
-        /^\d{2,}:[0-5]\d:[0-5]\d$/,
+        /^\s*(?:\d{2,}:[0-5]\d:[0-5]\d\s*)?$/,
         'Expected GTFS time HH:MM:SS with minutes and seconds from 00 to 59.',
       )
       .optional()
+      .pipe(optionalTextSchema)
       .describe(
-        'Start of the requested service window as GTFS HH:MM:SS. Requires service_date. Hours can exceed 23.',
+        'Start of the requested service window as GTFS HH:MM:SS. Requires service_date. Hours can exceed 23. Leave blank to omit.',
       ),
     use_service_window: z
       .boolean()
@@ -333,11 +346,12 @@ export const getDeparturesTool = tool('transitland_get_departures', {
       );
     }
     if (result.departures.length === 0) {
+      const canWiden = next_seconds < MAX_WINDOW_SECONDS;
       const window = service_date
         ? start_time
-          ? `on service date ${service_date} between ${start_time} and ${params.end_time}. Try a different start_time or widen next_seconds.`
+          ? `on service date ${service_date} between ${start_time} and ${params.end_time}. Try a different start_time${canWiden ? ' or widen next_seconds' : ''}.`
           : `on service date ${service_date}. Try a different service_date.`
-        : `in the next ${next_seconds}s. Widen next_seconds or choose a service_date.`;
+        : `in the next ${next_seconds}s. ${canWiden ? 'Widen next_seconds or choose' : 'Choose'} a service_date.`;
       const fallback = input.use_service_window
         ? ''
         : ' Set use_service_window=true to allow a typical-service fallback.';
@@ -356,7 +370,7 @@ export const getDeparturesTool = tool('transitland_get_departures', {
     const lines: string[] = [];
     lines.push('## Departures');
     lines.push(`**Stop:** ${formatValue(result.stop.name)}`);
-    lines.push(`**Onestop ID:** ${formatValue(result.stop.onestopId)}`);
+    lines.push(`**Onestop ID:** ${formatId(result.stop.onestopId)}`);
     lines.push(`**Timezone:** ${formatValue(result.stop.timezone)}`);
     lines.push(
       `**Real-time available:** ${result.realtimeAvailable ? 'Yes (GTFS-RT)' : 'No (scheduled only)'}`,
@@ -381,22 +395,22 @@ export const getDeparturesTool = tool('transitland_get_departures', {
       lines.push(`**Estimated:** ${formatValue(dep.estimatedTime)}`);
       lines.push(`**Service date:** ${formatValue(dep.serviceDate)}`);
       lines.push(
-        `**Platform:** ${formatValue(dep.platform.onestopId)} · **Platform code:** ${formatValue(dep.platform.code)}`,
+        `**Platform:** ${formatId(dep.platform.onestopId)} · **Platform code:** ${formatValue(dep.platform.code)}`,
       );
       lines.push(
-        `**GTFS stop ID:** ${formatValue(dep.platform.stopId)} · **Feed:** ${formatValue(dep.platform.feedOnestopId)}`,
+        `**GTFS stop ID:** ${formatId(dep.platform.stopId)} · **Feed:** ${formatId(dep.platform.feedOnestopId)}`,
       );
-      lines.push(`**Internal stop ID:** ${dep.platform.internalStopId ?? 'Not available'}`);
+      lines.push(`**Internal stop ID:** ${formatId(dep.platform.internalStopId)}`);
       lines.push(
         `**Delay:** ${dep.delaySeconds == null ? 'Not available' : `${dep.delaySeconds}s`}`,
       );
       lines.push(`**Schedule relationship:** ${formatValue(dep.scheduleRelationship)}`);
       lines.push(
-        `**Route:** ${formatValue(dep.route.onestopId)} · ${formatValue(dep.route.mode)} · ${dep.route.color ? `#${formatValue(dep.route.color)}` : 'no color'}`,
+        `**Route:** ${formatId(dep.route.onestopId)} · ${formatValue(dep.route.mode)} · ${dep.route.color ? `#${formatValue(dep.route.color)}` : 'no color'}`,
       );
       lines.push(`**Operator:** ${formatValue(dep.operatorName)}`);
       lines.push(
-        `**Trip:** ${formatValue(dep.tripId)} · direction ${dep.directionId ?? 'n/a'} · wheelchair ${dep.wheelchairAccessible}`,
+        `**Trip:** ${formatId(dep.tripId)} · direction ${dep.directionId ?? 'n/a'} · wheelchair ${dep.wheelchairAccessible}`,
       );
       if (dep.alerts?.length) {
         lines.push('', '**Trip alerts**');

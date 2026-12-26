@@ -60,6 +60,11 @@ export function wheelchairState(value: number | null | undefined): WheelchairSta
   return 'unknown';
 }
 
+/** GTFS identifiers are opaque. Padding is significant on nonblank values. */
+export function gtfsId(value: string | null | undefined): string | null {
+  return value?.trim() ? value : null;
+}
+
 /** Empty-string-or-null → null; otherwise the trimmed string. */
 export function blankToNull(value: string | null | undefined): string | null {
   if (value == null) return null;
