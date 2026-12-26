@@ -1,6 +1,6 @@
 # transitland-mcp-server - Directory Structure
 
-Generated on: 2026-11-13 16:33:34
+Generated on: 2026-12-26 00:54:45
 
 ```text
 transitland-mcp-server/
@@ -151,8 +151,11 @@ transitland-mcp-server/
 │   │   │       └── operator.resource.ts
 │   │   ├── shared/
 │   │   │   ├── bbox-schema.ts
+│   │   │   ├── discovery-params.ts
 │   │   │   ├── enrich-page.ts
-│   │   │   └── format-value.ts
+│   │   │   ├── feed-schema.ts
+│   │   │   ├── format-value.ts
+│   │   │   └── optional-text-schema.ts
 │   │   └── tools/
 │   │       └── definitions/
 │   │           ├── find-feeds.tool.ts
@@ -173,6 +176,8 @@ transitland-mcp-server/
 │   ├── fuzz/
 │   │   └── transitland-tools.fuzz.test.ts
 │   ├── integration/
+│   │   ├── discovery-filters.int.test.ts
+│   │   ├── feed-versions.int.test.ts
 │   │   ├── operator-contract.int.test.ts
 │   │   ├── page-limit.int.test.ts
 │   │   ├── recovery-contract.int.test.ts
@@ -210,6 +215,7 @@ transitland-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

@@ -6,11 +6,11 @@
 
 | Name | Description | Key Inputs | Annotations |
 |:-----|:------------|:-----------|:------------|
-| `transitland_find_operators` | Find operators by name, geography, place, or Onestop ID. Returns agencies, places served, and published feeds. Use `openstreetmap_search_places` to geocode places for geographic queries. | `search?`, `lat?`+`lon?`+`radius?`, `bbox?`, `onestop_id?`, `adm0_name?`, `adm1_name?`, `limit?`, `after?` | `readOnlyHint: true`, `openWorldHint: true` |
+| `transitland_find_operators` | Find operators by name, geography, place, or Onestop ID. Returns places served and published feeds. Use `openstreetmap_search_places` to geocode places for geographic queries. | `search?`, `lat?`+`lon?`+`radius?`, `bbox?`, `onestop_id?`, `adm0_name?`, `adm1_name?`, `adm0_iso?`, `adm1_iso?`, `city_name?`, `limit?`, `after?` | `readOnlyHint: true`, `openWorldHint: true` |
 | `transitland_get_operator` | Fetch an operator by Onestop ID, including agencies, places served, feeds, and source tags. | `operator_key` | `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true` |
 | `transitland_find_feeds` | Find GTFS, GTFS-Realtime, GBFS, and MDS feed metadata, URLs, and license terms by exact feed ID or by operator, spec, fetch state, or search. | `onestop_id?`, `operator_onestop_id?`, `spec?`, `search?`, `fetch_error?`, `limit?`, `after?` | `readOnlyHint: true`, `openWorldHint: true` |
-| `transitland_find_routes` | Find routes near a point, within a bounding box, by operator, or by Onestop ID. Returns route Onestop ID, short and long name, mode (bus, rail, ferry, subway, tram, …), brand color, and the operating agency. Geocode place names to coordinates with `openstreetmap_search_places` before passing `lat`/`lon`. | `lat?`+`lon?`+`radius?`, `bbox?`, `operator_onestop_id?`, `onestop_id?`, `route_type?`, `search?`, `limit?` | `readOnlyHint: true`, `openWorldHint: true` |
-| `transitland_find_stops` | Find stops/stations by name search, point/radius, bbox, ID, or operator network. Geocode place names for geographic queries; stop-name search needs no geocoding. Returns nullable coordinates and stop metadata; pass a stop ID to departures. | `lat?`+`lon?`+`radius?`, `bbox?`, `onestop_id?`, `served_by_onestop_ids?`, `search?`, `limit?` | `readOnlyHint: true`, `openWorldHint: true` |
+| `transitland_find_routes` | Find routes near a point, within a bounding box, by operator, name, mode, stop served or Onestop ID. Returns route Onestop ID, short and long name, mode (bus, rail, ferry, subway, tram, …), brand color, and the operating agency. Geocode place names to coordinates with `openstreetmap_search_places` before passing `lat`/`lon`. | `lat?`+`lon?`+`radius?`, `bbox?`, `operator_onestop_id?`, `onestop_id?`, `route_type?`, `serves_stop_onestop_id?`, `search?`, `limit?`, `after?` | `readOnlyHint: true`, `openWorldHint: true` |
+| `transitland_find_stops` | Find stops/stations by name search, point/radius, bbox, ID, location type or network. Geocode place names for geographic queries. Stop names work directly. Pass a boarding stop ID to route discovery or departures. | `lat?`+`lon?`+`radius?`, `bbox?`, `onestop_id?`, `location_type?`, `served_by_onestop_ids?`, `search?`, `limit?`, `after?` | `readOnlyHint: true`, `openWorldHint: true` |
 | `transitland_get_departures` | Get stop or station departures with boarding locations, service dates, predictions when available, and stop and trip alerts. | `stop_key`, `next_seconds?`, `service_date?`, `start_time?`, `use_service_window?`, `limit?` | `readOnlyHint: true`, `openWorldHint: true` |
 
 ### Resources
@@ -18,13 +18,13 @@
 | URI Template | Description | Pagination |
 |:-------------|:------------|:-----------|
 | `transitland://operator/{onestop_id}` | Operator record by Onestop ID — agencies, places served, published feeds, source tags. Mirrors `transitland_get_operator`. | No |
-| `transitland://feed/{onestop_id}` | Feed record by Onestop ID — spec, fetch URL, license, and selected feed-version metadata. The catalog entry for one feed. | No |
+| `transitland://feed/{onestop_id}` | Feed record by Onestop ID — spec, fetch URL, license, and active and newest version metadata. The catalog entry for one feed. | No |
 
 Both resources are convenience surfaces for clients that support injectable context. Every datum they expose is also reachable through the tool surface (`transitland_get_operator`, `transitland_find_feeds`), so tool-only clients lose nothing. Stops and routes get no resource — they're discovered in bulk by geography, not referenced by a single stable URI an agent would inject.
 
 ### Prompts
 
-None. The domain is operational data lookup and feed discovery — there is no recurring analysis framework or report template that earns a prompt. Tool descriptions carry the workflow guidance (geocode-first, operator-then-feeds, stop-then-departures).
+None. The published guide covers multi-step lookups. Each tool describes the IDs or filters needed for its next step.
 
 ---
 
@@ -52,7 +52,7 @@ Global coverage. Read-only.
 - Read-only access to the Transitland registry: operators, feeds, routes, stops, departures.
 - **API key required**, passed as the `apikey` **query parameter** (Transitland also accepts an `apikey` header) — **not** an `Authorization: Bearer` header. Config env var: `TRANSITLAND_API_KEY`.
 - **Onestop IDs are the public identifiers.** Operator lookups use Onestop IDs (`o-9q9-bart`). Feed, route, and stop exact list filters, the feed resource, and departure lookups also accept internal IDs as strings. Internal IDs are deployment-specific.
-- **Geographic-first, but no geocoding.** Transitland takes `lat`+`lon`+`radius` or a `bbox` — never a place name. Every geography-capable tool documents the `openstreetmap_search_places` pre-step so an agent doesn't pass "Seattle" and get nothing.
+- **Place filters and geography.** Match operator records by city, region or country. For a point and radius or a bounding box, resolve the place to coordinates with `openstreetmap_search_places`.
 - **Feed registry is the differentiator.** `find_feeds` surfaces fetch URL + license terms + fetch freshness for open feeds — uniquely Transitland.
 - **Real-time is conditional.** Departures are scheduled unless the feed carries GTFS-RT. Surface `realtime` (boolean) and `schedule_relationship` per departure, and both the scheduled and (when present) estimated times, so a static timetable is never presented as a live prediction.
 - **Rate-limited free tier.** The free key is rate-limited (Pro tier raises quotas). The service surfaces 429 as a retryable `rate_limited` error with a back-off hint.
@@ -84,13 +84,13 @@ No SDK: Transitland publishes no maintained TypeScript client, and the REST surf
 | Retry boundary | `withRetry` wraps the full fetch+parse pipeline per service method. |
 | Backoff | Rate-limited upstream → 1–2s base delay (matches the free-tier 429 recovery profile). |
 | HTTP status | `fetchWithTimeout` classifies non-OK status codes; the service refines 401/404/429 for domain recovery messaging. |
-| Parse failure | Transitland returns JSON on success and a `{"error": "..."}` JSON body on 4xx (verified: `{"error":"not found"}`, `{"error":"Unauthorized"}`) — no HTML error pages observed, so parse failures classify as `SerializationError` only on genuinely malformed bodies. |
+| Parse failure | Non-JSON bodies, malformed cursors and missing or invalid record arrays produce `SerializationError`. Only an explicit empty array establishes an empty collection on HTTP 200. Transitland returns JSON errors on 4xx (verified with `{"error":"not found"}` and `{"error":"Unauthorized"}`). |
 
 ### API efficiency
 
 | Concern | Decision |
 |:--------|:---------|
-| Feed versions | The API may return the full `feed_versions` history despite the request hint. Tool and resource output select the first returned version and expose its recorded metadata. |
+| Feed versions | Use the history returned with the feed. Matching `feed_state.feed_version.id` to `feed_versions[].id` recovers active calendar dates without a second request. |
 | `meta.next` leak | Never surfaced; only the integer `after` cursor is returned for pagination. |
 | Field bloat | Operator/agency `geometry` polygons and route/stop geometry are large coordinate arrays with no agent decision value — omitted from tool output by default (a coarse place summary is surfaced instead). |
 
@@ -204,8 +204,8 @@ All shapes below were confirmed with live requests against the production API (k
       "gbfs_auto_discovery": "",           // GBFS discovery URL
       "mds_provider": ""                   // MDS provider URL
     },
-    "feed_state": { "feed_version": null },// current version pointer (often null on free tier)
-    "feed_versions": [{                    // only the first record is surfaced
+    "feed_state": { "feed_version": null }, // no confirmed active version for this example
+    "feed_versions": [{                    // newest fetch first
       "sha1": "c995688a4fd4e9cd780cfda218c02665395dfceb",
       "fetched_at": "2026-06-10T23:22:37.887044Z",   // freshness
       "earliest_calendar_date": "2026-01-31",
@@ -326,11 +326,13 @@ All shapes below were confirmed with live requests against the production API (k
 
 > Geographic inputs use bounded latitude and longitude and a shared `bboxSchema` with a JSON Schema pattern. A box is four finite numbers in `minLon,minLat,maxLon,maxLat` order with each minimum ≤ its maximum and the same axis bounds as a point. Decimal and exponent notation are accepted. A blank string leaves the filter unset. Combining a box with a point/radius searches their intersection. Malformed boxes produce `invalid_arguments` before I/O. Capped lists disclose page count, cap, and continuation in `enrichment`.
 
+Tool inputs normalize optional strings before guards, service selection and notices. Blank values count as omitted. Split `served_by_onestop_ids` on commas and trim each entry. Preserve the GTFS portion of a feed-scoped key verbatim. Single-line IDs render as code spans so a copied `~` survives the next call. Multiline IDs use the text formatter because CommonMark folds line breaks inside code spans.
+
 ---
 
 ### `transitland_find_operators`
 
-**Description:** Find transit operators/agencies by name, near a point or within a bounding box, by country/region, or by Onestop ID. Returns each operator's Onestop ID, name, the agencies it covers, the places it serves, and the feeds it publishes. The entry point for "what transit runs here?". Transitland does not geocode place names — geocode a city to coordinates with `openstreetmap_search_places` first, then pass `lat` and `lon` (with an optional `radius`) or a `bbox`. Provide at least one of: `search`, `lat`+`lon`, `bbox`, `onestop_id`, or a place filter.
+Find operators by name, point, box, Onestop ID or registered place. `city_name`, full country and region names, and ISO codes work without geocoding. Use `openstreetmap_search_places` for coordinates. The list includes places served and published feeds. Fetch the operator record for individual agencies.
 
 **Input schema:**
 
@@ -350,7 +352,10 @@ z.object({
   adm0_name: z.string().optional()
     .describe('Filter to a country by full English name (e.g. "United States of America", "Germany"). Coarse — pair with search or geography to narrow.'),
   adm1_name: z.string().optional()
-    .describe('Filter to a state/province/region by full name (e.g. "California"). Use with adm0_name.'),
+    .describe('Filter by full state, province or region name.'),
+  adm0_iso: z.string().optional().describe('Two-letter country code, e.g. US.'),
+  adm1_iso: z.string().optional().describe('Subdivision code including the country prefix, e.g. US-WA or JP-13.'),
+  city_name: z.string().optional().describe('Full registry city name.'),
   limit: z.number().int().min(1).default(20)
     .describe('Maximum operators to return. Values above 100 apply the 100-result page cap with a notice. Page further with the after cursor.'),
   after: z.number().int().optional()
@@ -401,7 +406,7 @@ enrichment: {
 errors: [
   { reason: 'no_filter', code: JsonRpcErrorCode.ValidationError,
     when: 'No search, coordinates, bbox, onestop_id, or place filter was provided (server-enforced guard — the API accepts unfiltered requests but returns a paginated global dump)',
-    recovery: 'Provide at least one of: search, lat+lon, bbox, onestop_id, or adm0_name. For a place, geocode it with openstreetmap_search_places first.' },
+    recovery: 'Supply search, lat+lon, bbox, onestop_id, city_name, adm0_name, adm1_name, adm0_iso or adm1_iso. For coordinates, geocode with openstreetmap_search_places.' },
   { reason: 'incomplete_point', code: JsonRpcErrorCode.ValidationError,
     when: 'lat without lon or lon without lat',
     recovery: 'Provide both lat and lon together, or use bbox instead for an area.' },
@@ -411,7 +416,7 @@ errors: [
 ]
 ```
 
-An all-digit operator filter returns an empty page and Onestop ID guidance without an upstream call. First-page misses carry query guidance; empty continuations report that the listing is exhausted.
+The input schema accepts either case for ISO codes and requires one to three letters or digits after the subdivision hyphen. A numeric operator ID gets Onestop ID guidance before I/O. For empty first pages, place filters get exact-name and ISO guidance. Empty continuations report exhaustion.
 
 **Annotations:** `readOnlyHint: true`, `openWorldHint: true`
 
@@ -481,7 +486,7 @@ errors: [
 
 The standout tool. Surfaces where to legally get open transit data and on what terms.
 
-**Description:** Find GTFS, GTFS-Realtime, GBFS, and MDS feeds by exact ID, operator, spec, search, or fetch state. Returns the feed’s URL, license terms, and the selected version’s recorded fetch timestamp and service dates.
+Find feeds by exact ID, operator, spec, search or fetch state. Return URLs, license terms, active version metadata and a separate newest fetch when applicable.
 
 **Input schema:**
 
@@ -491,7 +496,7 @@ z.object({
     .describe('Exact feed Onestop ID or positive internal feed ID as a string. Combines with the other filters.'),
   operator_onestop_id: z.string().optional()
     .describe('Restrict to feeds published by this operator (Onestop ID, e.g. "o-9q9-bart"). The reliable way to find a specific agency\'s feeds — get the ID from transitland_find_operators.'),
-  spec: z.string().pipe(z.preprocess(value => typeof value === 'string' ? value.toLowerCase().replace(/_/g, '-') : value, z.enum(['gtfs', 'gtfs-rt', 'gbfs', 'mds']))).optional()
+  spec: optionalTextSchema.transform(value => value?.toLowerCase().replaceAll('_', '-')).pipe(z.enum(['gtfs', 'gtfs-rt', 'gbfs', 'mds']).optional())
     .describe('Filter by feed spec. "gtfs" = static schedule data; "gtfs-rt" = real-time (trip updates, vehicle positions, alerts); "gbfs" = bikeshare/micromobility; "mds" = mobility data spec. Omit to return all specs. Note: the API accepts both lowercase ("gtfs-rt") and uppercase ("GTFS_RT") — the output always returns uppercase (GTFS, GTFS_RT, GBFS, MDS).'),
   search: z.string().optional()
     .describe('Full-text search over feed names and identifiers (e.g. "511 Regional", "MBTA"). Useful when you know a feed by name but not its operator.'),
@@ -514,7 +519,7 @@ z.object({
     name: z.string().nullable().describe('Feed name. Often null for single-operator feeds.'),
     fetchUrl: z.string().nullable().describe('Download or discovery URL for the feed spec, when recorded.'),
     realtimeUrls: z.object({
-      tripUpdates: z.string().nullable().describe('GTFS-RT trip-updates endpoint (delays/predictions). Non-null ⇒ this feed powers real-time departures.'),
+      tripUpdates: z.string().nullable().describe('GTFS-RT trip-updates endpoint. Check realtime on each departure for a live prediction.'),
       vehiclePositions: z.string().nullable().describe('GTFS-RT vehicle-positions endpoint.'),
       alerts: z.string().nullable().describe('GTFS-RT service-alerts endpoint.'),
     }).describe('GTFS-Realtime endpoints. All null when the registry lists none.'),
@@ -529,12 +534,8 @@ z.object({
       attributionText: z.string().nullable().describe('Required attribution text, when specified.'),
       attributionInstructions: z.string().nullable().describe('Attribution instructions, when specified.'),
     }).describe('License/terms as recorded by Transitland. Empty registry fields are normalized to "unknown" or null — never fabricated. Confirm against the license url before redistributing.'),
-    latestFetch: z.object({
-      fetchedAt: z.string().nullable().describe('ISO 8601 timestamp recorded on the selected feed version.'),
-      earliestServiceDate: z.string().nullable().describe('Earliest calendar date the current data covers (YYYY-MM-DD).'),
-      latestServiceDate: z.string().nullable().describe('Latest calendar date the current data covers — when service data runs out.'),
-      sha1: z.string().nullable().describe('Content hash of the fetched feed version.'),
-    }).describe('Selected feed version metadata.'),
+    latestFetch: fetchSchema.describe('Active version metadata. Unknown fields are null.'),
+    newestFetch: fetchSchema.optional().describe('Newest fetch when different or the active version is unknown.'),
     authorizationRequired: z.boolean().describe('True when fetching the feed itself needs a separate API key/registration (the fetchUrl alone is insufficient).'),
   })).describe('Matching feeds with fetch URLs, license terms, and freshness.'),
 })
@@ -555,7 +556,7 @@ errors: [
 ]
 ```
 
-> Exact lookups verify the returned identity and retain the filters. Zero, unknown, and comma-joined feed IDs return an empty page. Exact results have no cursor. Operator scope uses the operator's feed references for membership. It filters by spec on the references and applies search and fetch state through exact feed list queries. Matching records keep operator feed order and share one limit. When no exact ID, search, or fetch state is supplied, the service fetches feed details and reports missing references in a notice. Operator results have no cursor and report any supplied `after` as ignored. A numeric or unknown operator key returns `operator_not_found`.
+> Exact lookups verify the returned identity and retain the filters. Zero, unknown, and comma-joined feed IDs return an empty page. Exact results have no cursor. Operator scope uses the operator's feed references for membership. It filters by spec on the references and applies search and fetch state through exact feed list queries. Matching records keep operator feed order and share one limit. Without an exact ID, search, or fetch state, the limit bounds detail requests. A stale reference still consumes a slot. The notice names unresolved references and reports how many remain unchecked. Operator results have no cursor and report any supplied `after` as ignored. A numeric or unknown operator key returns `operator_not_found`.
 
 **Annotations:** `readOnlyHint: true`, `openWorldHint: true`
 
@@ -563,7 +564,7 @@ errors: [
 
 ### `transitland_find_routes`
 
-**Description:** Find routes near a point, within a bounding box, by operator, by Onestop ID, or by mode. Returns each route's Onestop ID, short and long name, mode (bus, rail, ferry, subway, tram, …), brand color, and the operating agency's Onestop ID. Geocode place names to coordinates with `openstreetmap_search_places` before passing `lat`/`lon`. Provide at least one of: `lat`+`lon`, `bbox`, `operator_onestop_id`, `onestop_id`, or `search`.
+Find scheduled routes by geography, operator, route ID, mode, name or stop served. A radius can match routes passing nearby. To check boarding service, pass a stop or platform Onestop ID in `serves_stop_onestop_id`. A parent station can miss platform routes.
 
 **Input schema:**
 
@@ -580,6 +581,7 @@ z.object({
     .describe('Restrict to routes operated by this operator (Onestop ID, e.g. "o-9q9-bart"). Combine with search to find a specific line within an operator.'),
   onestop_id: z.string().optional()
     .describe('Fetch one route directly by its Onestop ID (e.g. "r-9q9p-800") or internal integer ID as a string. Combines with other filters.'),
+  serves_stop_onestop_id: optionalTextSchema.describe('Boarding stop or platform Onestop ID.'),
   route_type: z.number().int().optional()
     .describe('GTFS route_type filter: 0=tram/streetcar, 1=subway/metro, 2=rail, 3=bus, 4=ferry, 5=cable tram, 6=aerial lift, 7=funicular, 11=trolleybus, 12=monorail. Omit for all modes.'),
   search: z.string().optional()
@@ -619,8 +621,8 @@ z.object({
 ```ts
 errors: [
   { reason: 'no_filter', code: JsonRpcErrorCode.ValidationError,
-    when: 'No coordinates, bbox, operator, onestop_id, or search provided',
-    recovery: 'Provide at least one of: lat+lon, bbox, operator_onestop_id, onestop_id, or search. Geocode place names with openstreetmap_search_places first.' },
+    when: 'No point, bbox, operator, route ID, mode, stop or search filter was supplied.',
+    recovery: 'Supply lat+lon, bbox, operator_onestop_id, onestop_id, route_type, serves_stop_onestop_id or search. For geographic queries, geocode with openstreetmap_search_places first.' },
   { reason: 'incomplete_point', code: JsonRpcErrorCode.ValidationError,
     when: 'lat without lon or lon without lat',
     recovery: 'Provide both lat and lon together, or use bbox for an area.' },
@@ -636,7 +638,7 @@ errors: [
 
 ### `transitland_find_stops`
 
-**Description:** Find stops and stations by stop-name search, point/radius, bbox, Onestop ID, or operator network. Returns the stop ID, name, code, nullable coordinates, type, accessibility, and timezone. Pass a returned stop ID to `transitland_get_departures`. Provide at least one of: `lat`+`lon`, `bbox`, `onestop_id`, `served_by_onestop_ids`, or `search`. Geocode place names for geographic queries; stop-name search needs no geocoding.
+Find stops and stations by name, point, box, Onestop ID, network or GTFS location type. Any one filter is sufficient, including `location_type: 0`. Use a station ID for departures across returned platforms and a boarding stop or platform ID for routes serving that stop. A name search needs no geocoding.
 
 **Input schema:**
 
@@ -651,6 +653,7 @@ z.object({
   bbox: bboxSchema,
   onestop_id: z.string().optional()
     .describe('Fetch one stop directly by its Onestop ID (e.g. "s-9q8yyw3xjw-powell") or internal integer ID as a string. Combines with other filters.'),
+  location_type: z.number().int().min(0).max(4).optional().describe('GTFS location type.'),
   served_by_onestop_ids: z.string().optional()
     .describe('Restrict to stops served by these operators or routes — a comma-separated list of operator/route Onestop IDs (e.g. "o-9q9-bart"). Combine with geography to find an operator\'s stops in an area.'),
   search: z.string().optional()
@@ -698,8 +701,8 @@ Parent links come from the embedded Onestop ID or a matching record in the page.
 ```ts
 errors: [
   { reason: 'no_filter', code: JsonRpcErrorCode.ValidationError,
-    when: 'No coordinates, bbox, onestop_id, served_by_onestop_ids, or search provided',
-    recovery: 'Provide at least one of: lat+lon, bbox, onestop_id, served_by_onestop_ids, or search. For geographic queries, geocode place names with openstreetmap_search_places first.' },
+    when: 'No point, bbox, stop ID, location type, network or search filter was supplied.',
+    recovery: 'Supply lat+lon, bbox, onestop_id, location_type, served_by_onestop_ids or search. For geographic queries, geocode place names with openstreetmap_search_places first.' },
   { reason: 'incomplete_point', code: JsonRpcErrorCode.ValidationError,
     when: 'lat without lon or lon without lat',
     recovery: 'Provide both lat and lon together, or use bbox for an area.' },
@@ -725,12 +728,9 @@ z.object({
     .describe('Stop, station, or platform Onestop ID (e.g. "s-9q8yyw3xjw-powell"), internal integer ID, or feed-scoped key <feedOnestopId>:<stopId>. Find the IDs with transitland_find_stops.'),
   next_seconds: z.number().int().min(60).max(86400).default(3600)
     .describe('Window in seconds from now or from start_time. Ignored when service_date is set without start_time.'),
-  service_date: z.union([
-    z.literal(''),
-    z.iso.date().describe('Service date as YYYY-MM-DD'),
-  ]).optional()
-    .describe('A GTFS service date. Defaults to its first departure. Omit or pass an empty string for the current-time window.'),
-  start_time: z.string().regex(/^\d{2,}:[0-5]\d:[0-5]\d$/).optional()
+  service_date: optionalTextSchema.pipe(z.iso.date().optional())
+    .describe('GTFS service date. Omit or leave blank for departures from now.'),
+  start_time: optionalTextSchema.pipe(z.string().regex(/^\d{2,}:[0-5]\d:[0-5]\d$/).optional())
     .describe('GTFS HH:MM:SS. Requires service_date. Hours can exceed 23.'),
   use_service_window: z.boolean().default(false)
     .describe('Allow Transitland to fall back to a typical service day outside the feed calendar.'),
@@ -837,9 +837,8 @@ The request asks for one more departure than the effective limit so the merged r
 
 | # | Tool | Purpose |
 |:--|:-----|:--------|
-| 1 | `openstreetmap_search_places` | city → coordinates |
-| 2 | `transitland_find_operators` | coordinates → operators serving the area, each with its feed Onestop IDs |
-| 3 | `transitland_find_feeds` | `operator_onestop_id` → fetch URLs + license terms + freshness |
+| 1 | `transitland_find_operators` | Match a city with `city_name` and disambiguate by region or country. For a specific area, use coordinates instead. |
+| 2 | `transitland_find_feeds` | Use the operator ID to retrieve fetch URLs, license terms and active service dates. |
 
 ### "Transit profile for a place" (the moonshot, assembled by the agent from the surface)
 
@@ -871,7 +870,7 @@ A consolidated single-call "place profile" workflow tool was considered and **de
 
 **`meta.next` is never surfaced.** The pagination `meta.next` URL embeds the apikey in plaintext (verified). The service returns only the opaque integer `after` cursor; surfacing `next` would leak the key to the agent/client and into logs.
 
-**Feed output selects one version.** The service exposes fields from the first version in Transitland’s `feed_versions` array. The timestamp describes that record.
+**Feed versions.** `latestFetch` describes the version Transitland marks active. Its `fetchedAt` and `sha1` come from the active pointer or the matching history record. Only a matching version ID establishes `earliestServiceDate` and `latestServiceDate`. Leave unknowns null. If the newest history record differs or the active version is unknown, expose its metadata as `newestFetch`. A newer download may cover a future service period.
 
 **Geometry omitted by default.** Operator/agency coverage polygons and route/stop line geometry are large coordinate arrays with no agent decision value. Output carries a compact `place` summary (country/region/city) instead. A future `include_geometry` opt-in can add it for mapping use cases.
 
@@ -885,7 +884,7 @@ A consolidated single-call "place profile" workflow tool was considered and **de
 
 ## Known Limitations
 
-- **No geocoding.** Transitland takes coordinates/bbox only. Place-name resolution is delegated to `openstreetmap_search_places`. An agent that passes a city name to a geography tool gets an `invalid_params` error or empty result with a geocode-first notice — by design.
+- **No geocoding.** Registered place names can filter operators. An address or a landmark still needs coordinates for nearby service.
 - **Real-time only where GTFS-RT exists.** The vast majority of feeds are static GTFS. `get_departures` returns scheduled times for those; `realtime` is `false` and `delaySeconds` is null. The presence of a GTFS-RT feed (visible in `find_feeds` `realtimeUrls` / a `GTFS_RT` spec entry on the operator) is the prerequisite for live predictions.
 - **Departure and alert coverage depends on the feed.** A station includes rows and alerts available from the station and its returned children. Some feeds require `use_service_window: true` to return typical-service departures outside their declared calendar.
 - **License fields are frequently blank.** Free-tier and minimal feeds leave most license fields empty in the registry. The server normalizes blanks to `unknown`/null and never infers terms. Treat `unknown` as "confirm against the license URL before redistributing," not "permissive."
@@ -912,12 +911,12 @@ A consolidated single-call "place profile" workflow tool was considered and **de
 
 | Endpoint | Tool | Key params |
 |:---------|:-----|:-----------|
-| `GET /operators` | `find_operators` | `search`, `lat`,`lon`,`radius`, `bbox`, `onestop_id`, `adm0_name`, `adm1_name`, `limit`, `after` |
+| `GET /operators` | `find_operators` | `search`, `lat`,`lon`,`radius`, `bbox`, `onestop_id`, `adm0_name`, `adm1_name`, `adm0_iso`, `adm1_iso`, `city_name`, `limit`, `after` |
 | `GET /operators/{key}` | `get_operator` | path `{key}` = operator Onestop ID |
 | `GET /feeds` | `find_feeds` | `onestop_id` or `id`, `spec`, `search`, `fetch_error`, `limit`, `after`. Operator membership comes from `/operators/{key}`. Scoped queries use exact feed list filters or `/feeds/{key}` detail requests. |
 | `GET /feeds/{key}` | feed resource | path `{key}` |
-| `GET /routes` | `find_routes` | `lat`,`lon`,`radius`, `bbox`, `operator_onestop_id`, `onestop_id` or `id`, `route_type`, `search`, `limit`, `after` |
-| `GET /stops` | `find_stops` | `lat`,`lon`,`radius`, `bbox`, `onestop_id` or `id`, `served_by_onestop_ids`, `search`, `limit`, `after` |
+| `GET /routes` | `find_routes` | `lat`,`lon`,`radius`, `bbox`, `operator_onestop_id`, `onestop_id` or `id`, `route_type`, `serves_stop_onestop_id`, `search`, `limit`, `after` |
+| `GET /stops` | `find_stops` | `lat`,`lon`,`radius`, `bbox`, `onestop_id` or `id`, `served_by_onestop_ids`, `location_type`, `search`, `limit`, `after` |
 | `GET /stops/{id}` | `find_stops` parent resolution | path `{id}` = internal stop ID |
 | `GET /stops/{key}/departures` | `get_departures` | path `{key}` preserves the feed-key colon, `include_alerts=true`, `limit` one above the effective caller limit, `use_service_window`, and either `next` or `service_date` with optional `start_time` and `end_time` |
 
@@ -976,6 +975,9 @@ The geohash segment (`9q9`) encodes location; it makes IDs roughly sortable by g
 
 | Date | Decision | Rationale |
 |:-----|:---------|:----------|
+| 2026-12-25 | Join active feed metadata by version ID and report a separate newest fetch | A future schedule can be downloaded before it goes into service. |
+| 2026-12-25 | Filter routes by boarding stop and stops by type | A nearby route may bypass the stop. Selecting boarding locations avoids walking pages of pathway nodes. |
+| 2026-12-25 | Normalize blank filters at the tool boundary and render IDs as code | Whitespace can change the query scope. Escaped punctuation can change an ID copied from raw text. |
 | 2026-11-13 | Merge station and descendant departures before sorting and capping | A station can carry departures in separate platform lists. One limit over the combined chronological rows gives callers the next vehicles station-wide. |
 | 2026-11-13 | Omit `next` for an explicit service date and preserve GTFS times beyond 23:59:59 | The upstream current-time window can override the requested date. GTFS times after calendar midnight still belong to the requested service day. |
 | 2026-11-13 | Return stop-tree alerts separately from each trip's alerts | Stop access and trip disruptions have different scopes. An entrance alert can apply even when there are no departures. |
@@ -991,7 +993,6 @@ The geohash segment (`9q9`) encodes location; it makes IDs roughly sortable by g
 | 2026-06-13 | Name `openstreetmap_search_places` as a pre-step for geographic queries | Transitland takes coordinates rather than place names; direct operator/route/stop name searches need no geocoding. |
 | 2026-06-13 | Direct HTTP client, no SDK | No maintained TS SDK exists; the REST surface is a few GETs with flat query params — a direct client is simpler and dependency-free. |
 | 2026-06-13 | Never surface `meta.next`; return only the integer `after` cursor | The `meta.next` URL embeds the apikey in plaintext (verified) — leaking it to the client/logs is a credential exposure. |
-| 2026-06-13 | Expose the first returned feed version in feed output | The API can return full history (167 entries for BART). The feed record exposes the selected version’s recorded fetch time and calendar coverage. |
 | 2026-06-13 | Omit geometry (coverage polygons, route/stop lines); surface a compact place summary | Large coordinate arrays with no agent decision value; a country/region/city summary is enough. A future `include_geometry` opt-in can add it. |
 | 2026-06-13 | Fold route/stop `get` into `find` with an `onestop_id` filter; keep `get` only for operators (+ feed/operator resources) | A route/stop is discovered in bulk by geography and its find-output already carries the full record; operators/feeds are durable ID-first entities worth a dedicated fetch + resource. |
 | 2026-06-13 | `find_feeds` requires ≥1 filter (`no_filter` contract) | An unfiltered feeds query is a global firehose; forcing a filter yields a useful paginated slice. |
@@ -1036,7 +1037,7 @@ The geohash segment (`9q9`) encodes location; it makes IDs roughly sortable by g
 - **Error shapes** — `{"error":"Unauthorized"}` (401) and `{"error":"not found"}` (404) verified for operator/feed GET endpoints.
 - **`served_by_onestop_ids` param name** — verified correct for stops endpoint.
 - **`operator_onestop_id` param for routes** — verified: correct param name, returns results.
-- **Feed version selection** — feed output includes the first version record returned by the API.
+- **Feed version selection** — the newest history record remains available separately when it does not establish active coverage.
 - **`spec` accepts lowercase and uppercase** — recognized inputs normalize to the lowercase canonical enum before validation; the advertised string schema permits uppercase API-output forms such as `GTFS_RT`.
 - **Tool count and resource count** — 6 tools (including `get_operator`), 2 resources. Design says "All six tools" in the services section; count is accurate.
 - **Geocode-delegation to openstreetmap** — correct; Transitland does not geocode place names (verified: no geocoding param exists on any endpoint).
